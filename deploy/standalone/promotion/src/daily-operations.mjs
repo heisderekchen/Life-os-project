@@ -179,14 +179,14 @@ export async function syncOperations(request, env, today) {
     if (request.method !== 'POST') return json({error:'Method not allowed'},405);
     const task = new URL(request.url).searchParams.get('task');
     const control = task==='control-poll' || task==='control-result' || task==='control-check' || task==='control-pulse';
-    const secret = control ? (controlsEnabled(env) && env.PROMOTION_CONTROL_TOKEN) : env.DAILY_OPERATIONS_SYNC_TOKEN;
+    const secret = control ? env.PROMOTION_CONTROL_TOKEN : env.DAILY_OPERATIONS_SYNC_TOKEN;
     const auth = request.headers.get('Authorization') || '';
     const bytes = new TextEncoder();
     const expected = bytes.encode('Bearer ' + secret);
     const supplied = bytes.encode(auth);
     const configured = secret && secret.length >= 32 && expected.length === supplied.length &&
-        timingSafeEqual(expected, supplied);
-    if (!configured && (control || !env.reservedKeys || !matchesCollector(env,auth)))
+        timingSafeEqual(expected, supplied) && (!control || controlsEnabled(env));
+    if (!configured && (!env.reservedKeys || !matchesCollector(env,auth,control)))
         return json({error:'Forbidden'},403);
     if (control) {
         const receipt=await runControl(request,env,today,task);

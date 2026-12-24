@@ -3,7 +3,7 @@ import { schedulePoll, latestCommands, stopUnconfirmed } from './promotion-sched
 import { json } from './app/response.mjs';
 
 // A read-only verification token must never be sufficient to start a paid plan.
-export const controlsEnabled = env => !!(env.PROMOTION_CONTROL_TOKEN?.length >= 32 &&
+export const controlsEnabled = env => !!env.boundController || !!(env.PROMOTION_CONTROL_TOKEN?.length >= 32 &&
     env.PROMOTION_CONTROL_TOKEN !== env.DAILY_OPERATIONS_SYNC_TOKEN);
 const TTL = 90000;
 const ONLINE = 30000;

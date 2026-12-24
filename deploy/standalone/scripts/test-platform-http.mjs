@@ -269,6 +269,18 @@ try {
   assert.equal((await bind({...ownerHeaders,cookie:bCookie})).status,403)
   assert.equal((await bind({...ownerHeaders,origin:'https://other.invalid'})).status,403)
   assert.equal((await bind(ownerHeaders)).status,200)
+  const controllerPath = 'api/promotion/controller'
+  const pairController = headers => fetch(base + '/workbench/' + controllerPath, {
+    method:'POST',headers,body:JSON.stringify({action:'bind',enableSchedule:true,fingerprint:'sha256:'+'d'.repeat(64)})
+  })
+  for (const cookie of [undefined,bCookie,cookieOf(entry)]) {
+    assert.equal((await promotion(controllerPath,cookie)).status,403)
+  }
+  assert.equal((await pairController(entryHeaders)).status,403)
+  assert.equal((await pairController({...ownerHeaders,cookie:bCookie})).status,403)
+  assert.equal((await pairController({...ownerHeaders,origin:'https://other.invalid'})).status,403)
+  assert.equal((await pairController(ownerHeaders)).status,200)
+  assert.equal((await (await promotion(controllerPath,ownerCookie)).json()).mode,'bound')
   const bHeaders = { ...proxyHeaders, cookie: bCookie }
   const bSession = await (await fetch(`${base}/api/platform/session`, { headers: bHeaders })).json()
   assert.equal(bSession.principal.role, 'member')

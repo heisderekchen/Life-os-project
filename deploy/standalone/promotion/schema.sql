@@ -83,3 +83,16 @@ CREATE TABLE IF NOT EXISTS promotion_collector_binding (
     fingerprint TEXT NOT NULL CHECK(length(fingerprint)=64 AND fingerprint NOT GLOB '*[^a-f0-9]*'),
     revision TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS promotion_controller_binding (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    fingerprint TEXT NOT NULL CHECK(length(fingerprint)=64 AND fingerprint NOT GLOB '*[^a-f0-9]*'),
+    revision TEXT NOT NULL
+);
+
+-- A newly paired controller must report its own two heartbeats before it appears online.
+CREATE TRIGGER IF NOT EXISTS promotion_controller_reset AFTER INSERT ON promotion_controller_binding
+BEGIN
+    DELETE FROM promotion_control_agent WHERE id=1;
+    DELETE FROM promotion_schedule_agent WHERE id=1;
+END;
