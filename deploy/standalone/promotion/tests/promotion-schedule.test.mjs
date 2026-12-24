@@ -1,0 +1,363 @@
+import './helpers/device-fixture.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {DatabaseSync} from 'node:sqlite';
+import {createApp,shopDate} from './helpers/harness.mjs';
+
+test('schedule bootstrap and forward migration pass the same gate',()=>{
+    const read=f=>readFileSync(new URL('../'+f,import.meta.url),'utf8');
+    for(const file of ['schema.sql','d1-migrations/0128_promotion_schedule.sql']){
+        const db=new DatabaseSync(':memory:');
+        const gate=read('d1-migrations/0129_promotion_schedule_readiness.sql');
+        assert.throws(()=>db.exec(gate));
+        db.exec(read(file));db.exec(gate);db.close();
+    }
+});
+async function setup(t,enabled=true){
+    const day=shopDate();
+    const time=hm=>Date.parse(day+'T'+hm+'+08:00');
+    t.mock.timers.enable({apis:['Date'],now:time('10:14:50')});
+    const clock=hm=>t.mock.timers.setTime(time(hm));
+    const token=crypto.randomUUID(),secret=crypto.randomUUID();
+    const app=await createApp({env:{DAILY_OPERATIONS_SYNC_TOKEN:secret,PROMOTION_CONTROL_TOKEN:token,
+        PROMOTION_SCHEDULE_ENABLED:enabled?'1':'0'}});
+    const base='/api/daily-operations',sync=base+'/sync';
+    const control=(action,payload={},v2=true)=>app.post(sync+'?task=control-'+action,payload,
+        {as:'anonymous',bearer:token,headers:v2?{'X-Promotion-Scheduler':'1'}:{}});
+    const poll=async(v2=true)=>{
+        const r=await control('poll',{},v2);assert.equal(r.status,200,JSON.stringify(r.body));return r.body.job;
+    };
+    const rows={fast:{fen:10000,windows:[{start:'10:15',end:'10:45',fen:500},{start:'13:05',end:'13:55',fen:1000}]},
+        standard:{fen:1500,bids:{meituan:350,dianping:360},windows:[{start:'18:15',end:'18:45',fen:1000}]}};
+    const save=(version='new',automatic=true)=>app.post(base,{day,rows,version,automatic});
+    const observe=async(spent=0,status='已暂停',standard='已暂停',budget=12000,standardSpent=0)=>{
+        const read={as:'anonymous',bearer:secret};
+        const request=await app.post(sync+'?task=poll',{},read);
+        const id=request.body.requestId;
+        const capturedAt=Date.now(),last=new Date(capturedAt+28800000).toISOString().slice(11,19);
+        const flows=['fast','standard'].map(id=>({id,last,state:'进行中',step:0,passed:[],evidence:[],
+            issue:'',action:'',source:'',metrics:{status:id==='fast'?status:standard,budget,spent:id==='fast'?spent:standardSpent}}));
+        const snapshot={day:shopDate(),flows,capturedAt,hourly:{asOf:shopDate(),daily:[],samples:[],profiles:[]}};
+        const r=await app.post(sync,snapshot,{...read,headers:id?{'X-Verification-Id':id}:{}});
+        assert.equal(r.status,200,JSON.stringify(r.body));
+    };
+    const receipt=async(job,state='verified')=>{
+        const res=await control('result',{id:job.id,channel:job.channel,status:job.target,state});
+        assert.equal(res.status,200);
+    };
+    // Exercise an actual collector lease, including the verification id. A plain
+    // history upload in the same second must not qualify as a verified read.
+    const verifiedRead=async(...args)=>{
+        app.exec(`UPDATE promotion_verification SET requested_ms=${Date.now()},state='queued',request_id='${crypto.randomUUID()}' WHERE state='verified'`);
+        await observe(...args);
+    };
+    return {app,base,rows,clock,save,poll,observe,verifiedRead,control,receipt,time,day};
+}
+test('no browser after save: two fast slots and one standard, pause at budget or end, no repeat',async t=>{
+    const {save,clock,poll,observe,control,receipt}=await setup(t);
+    assert.equal((await save()).status,200);
+    await observe(200);assert.equal(await poll(),null);
+    clock('10:15:00');
+    assert.equal(await poll(false),null);
+    const jobs=(await Promise.all([poll(),poll()])).filter(Boolean);
+    assert.equal(jobs.length,1);
+    const first=jobs[0];
+    assert.equal(first.target,'推广中');assert.equal(first.budget,700);
+    assert.equal((await control('check',{id:first.id})).status,200);
+    await receipt(first);
+    clock('10:15:05');await observe(699,'推广中');assert.equal(await poll(),null);
+    clock('10:16:00');await observe(700,'推广中');
+    const stop=await poll();assert.equal(stop.target,'已暂停');await receipt(stop);
+    clock('10:16:05');await observe(700);assert.equal(await poll(),null);
+    clock('13:05:00');await observe(700);
+    const second=await poll();assert.equal(second.budget,1700);await receipt(second);
+    clock('13:54:58');await observe(750,'推广中');assert.equal(await poll(),null);
+    clock('13:55:00');const end=await poll();assert.equal(end.target,'已暂停');await receipt(end);
+    clock('18:15:00');await observe(750);
+    const third=await poll();assert.equal(third.channel,'standard');assert.equal(third.budget,1000);await receipt(third);
+    clock('18:45:00');await observe(750,'已暂停','推广中');
+    const last=await poll();assert.equal(last.target,'已暂停');assert.equal(last.channel,'standard');
+});
+test('paid starts require explicit valid amounts, release gate and a fresh platform balance',async t=>{
+    const {save,rows,clock,observe,poll}=await setup(t);
+    rows.fast.windows[0].fen=0;assert.equal((await save()).status,400);
+    rows.fast.windows[0].fen=500;assert.equal((await save()).status,200);
+    await observe();clock('10:19:00');assert.equal(await poll(),null);
+    clock('10:19:03');await observe(10000);assert.equal(await poll(),null);
+    clock('10:19:04');await observe(500,'已暂停','已暂停',500);assert.equal(await poll(),null);
+    clock('10:44:58');await observe();assert.equal(await poll(),null);
+});
+test('feature disabled and legacy saves never schedule',async t=>{
+    const {app,base,day,rows,save,poll,clock,observe}=await setup(t,false);
+    assert.equal((await save()).status,409);
+    assert.equal((await app.post(base,{day,version:'new',rows})).status,200);
+    clock('10:15:00');await observe();assert.equal(await poll(),null);
+});
+test('manual pause holds for the remainder of the current slot',async t=>{
+    const {app,base,day,save,poll,clock,observe,receipt}=await setup(t);
+    const {version}=(await save()).body;
+    clock('10:15:00');await observe();await receipt(await poll());
+    clock('10:15:05');await observe(5,'推广中');
+    assert.equal((await app.post(base+'?control=1',{day,version,capturedAt:Date.now(),channel:'fast',target:'已暂停'})).status,200);
+    const stop=await poll();assert.equal(stop.target,'已暂停');await receipt(stop);
+    clock('10:16:00');await observe(5);assert.equal(await poll(),null);
+});
+test('stale revision fails pre-click check and uncertain starts are never replayed',async t=>{
+    const {save,clock,poll,observe,receipt,control}=await setup(t);
+    const {version}=(await save()).body;
+    clock('10:15:00');await observe();const job=await poll();
+    assert.equal((await save(version)).status,200);
+    assert.equal((await control('check',{id:job.id})).status,409);
+    await receipt(job,'unknown');
+    clock('10:16:00');await observe();assert.equal(await poll(),null);
+});
+test('midnight carries only a safety stop across days, including when readings stop',async t=>{
+    const {rows,save,clock,poll,observe,receipt}=await setup(t);
+    rows.fast.windows=[{start:'23:50',end:'24:00',fen:500}];
+    await save();clock('23:59:30');await observe();await receipt(await poll());
+    clock('24:00:00');const stop=await poll();assert.equal(stop.target,'已暂停');
+});
+test('adjacent slots require a verified stop and a new spend baseline',async t=>{
+    const {rows,save,clock,poll,observe,receipt}=await setup(t);
+    rows.fast.windows[1].start='10:45';
+    await save();clock('10:15:00');await observe();await receipt(await poll());
+    clock('10:45:00');await observe(360,'推广中');const stop=await poll();
+    assert.equal(stop.target,'已暂停');await receipt(stop);
+    assert.equal(await poll(),null);
+    clock('10:45:05');await observe(360);const job=await poll();
+    assert.equal(job.target,'推广中');assert.equal(job.budget,1360);
+});
+test('stale telemetry stops a managed plan, manual takeover preserves the current state',async t=>{
+    const {save,clock,poll,observe,receipt}=await setup(t);
+    const {version}=(await save()).body;
+    clock('10:15:00');await observe();await receipt(await poll());
+    clock('10:15:05');await observe(10,'推广中');
+    clock('10:16:40');const stop=await poll();assert.equal(stop.target,'已暂停');await receipt(stop);
+    clock('13:05:01');await observe(15);await receipt(await poll());
+    clock('13:05:05');await observe(20,'推广中');
+    assert.equal((await save(version,false)).status,200);
+    assert.equal(await poll(),null);
+    clock('14:00:00');await observe(1500,'推广中');
+    assert.equal(await poll(),null);
+});
+test('manual mode never starts or pauses at a boundary or above budget',async t=>{
+    const {clock,save,observe,poll}=await setup(t);
+    await save('new',false);
+    clock('10:15:00'); await observe(); assert.equal(await poll(),null);
+    clock('10:16:00'); await observe(10001,'推广中'); assert.equal(await poll(),null);
+    clock('10:45:00'); await observe(10001,'推广中'); assert.equal(await poll(),null);
+});
+for(const channel of ['fast','standard']) test(channel+' stops after slot overshoot and stays stopped',async t=>{
+    const {app,base,clock,save,observe,poll,receipt,time}=await setup(t);
+    const {version}=(await save()).body;
+    const fast=channel==='fast', start=fast?'10:15:00':'18:15:00';
+    clock(start);await observe(3200,'已暂停','已暂停',20000,100);
+    const job=await poll();
+    assert.equal(job.channel,channel);
+    assert.equal(job.budget,fast?3700:1100);
+    assert.equal((await save(version,false)).status,409);
+    await receipt(job);
+    clock(fast?'10:16:00':'18:16:00');
+    await observe(3701,fast?'推广中':'已暂停',fast?'已暂停':'推广中',20000,1101);
+    const info=(await app.get(base)).body.control;
+    assert.equal(info.runs[channel].initialFen,fast?3200:100);
+    assert.equal(info.runs[channel].startMs,time(start));
+    const stop=await poll();assert.equal(stop.target,'已暂停');assert.equal(stop.channel,channel);
+    await receipt(stop);
+    clock(fast?'10:17:00':'18:17:00');await observe(3701,'已暂停','已暂停',20000,1101);
+    assert.equal(await poll(),null);
+});
+test('a scheduled merchant click requires a final server recheck',async()=>{
+    const {applyPlan}=await import('../scripts/promotion-control.mjs');
+    const job={day:shopDate(),channel:'fast',target:'推广中',scheduled:true,expiresAt:Date.now()+60000};
+    let clicks=0;
+    const page={mouse:{move(){}},goto(){},waitForFunction(){},click(){clicks++},
+        evaluate(fn,params){
+            if(typeof params==='string')return {x:1,y:1};
+            if(params.apply)return {armed:true};
+            if(params.target)return 'done';
+            return {status:job.target};
+        }};
+    assert.equal((await applyPlan(page,job,undefined,async()=>false)).state,'failed');
+    assert.equal(clicks,0);
+    await applyPlan(page,job,undefined,async()=>true);
+    assert.equal(clicks,1);
+});
+
+test('new readings never reissue an unresolved stop or hide a second plan failure',async t=>{
+    const {app,base,save,clock,poll,observe,receipt}=await setup(t);
+    await save();
+    clock('11:30:00');await observe(100,'推广中','推广中');
+    const first=await poll();assert.equal(first.target,'已暂停');
+    await receipt(first,'unknown');
+    clock('11:30:10');await observe(150,'推广中','推广中');
+    const second=await poll();assert.equal(second.target,'已暂停');
+    assert.notEqual(first.channel,second.channel);
+    await receipt(second,'unknown');
+    for(const time of ['11:30:20','11:31:30','13:06:00']){
+        clock(time);await observe(200,'推广中','推广中');
+        assert.equal(await poll(),null);
+        const board=(await app.get(base)).body;
+        assert.deepEqual(board.control.holds,{fast:'active',standard:'active'});
+        assert.equal(board.verification.intervalSeconds,45);
+    }
+    clock('13:06:15');await observe(300,'推广中','已暂停');
+    assert.equal(await poll(),null);
+    assert.deepEqual((await app.get(base)).body.control.holds,{fast:'active'});
+    clock('13:06:30');await observe(300);
+    assert.deepEqual((await app.get(base)).body.control.holds,{});
+});
+test('lost stop receipt does not rearm on lease expiry, even with fresh active telemetry',async t=>{
+    const {app,base,save,clock,poll,observe}=await setup(t);
+    await save();clock('11:30:00');await observe(100,'推广中');
+    assert.equal((await poll()).target,'已暂停');
+    clock('11:31:31');await observe(150,'推广中');
+    assert.equal(await poll(),null);
+    assert.deepEqual((await app.get(base)).body.control.holds,{fast:'active'});
+});
+test('scheduled checks share a single queue, respect the effective cap and never steal a live lease',async t=>{
+    const {app,base,save,clock,poll,observe,receipt}=await setup(t);
+    await save();clock('10:15:00');await observe(900,'已暂停','已暂停',1000);
+    const job=await poll();assert.equal(job.budget,1000);
+    await receipt(job);
+    for(const [offset,spent,interval] of [[5,949,30],[10,950,15],[15,980,10],[20,995,5]]){
+        clock('10:15:'+String(offset).padStart(2,'0'));await observe(spent,'推广中','已暂停',1000);
+        assert.equal(await poll(),null);
+        const board=(await app.get(base)).body;
+        assert.equal(board.verification.intervalSeconds,interval);
+        assert.equal(board.verification.nextAt,board.capturedAt+interval*1000);
+    }
+    clock('10:15:24');await poll();
+    assert.equal((await app.get(base)).body.verification.state,'verified');
+    clock('10:15:25');await Promise.all([poll(),poll()]);
+    const queued=(await app.get(base)).body.verification;
+    assert.equal(queued.state,'queued');
+    clock('10:15:40');await poll();
+    assert.equal((await app.get(base)).body.verification.requestedAt,queued.requestedAt);
+    clock('10:15:43');await observe(1000,'推广中','已暂停',1000);
+    assert.equal((await poll()).target,'已暂停');
+});
+test('preflight is read-only and occurs only during managed lead time',async t=>{
+    const {app,base,save,clock,poll,observe}=await setup(t);
+    const {version}=(await save()).body;
+    clock('11:00:00');await observe();
+    clock('13:04:29');assert.equal(await poll(),null);
+    assert.equal((await app.get(base)).body.verification.state,'verified');
+    clock('13:04:30');assert.equal(await poll(),null);
+    assert.equal((await app.get(base)).body.verification.state,'queued');
+    clock('13:04:35');await observe();
+    await save(version,false);
+    clock('14:00:00');assert.equal(await poll(),null);
+    assert.equal((await app.get(base)).body.verification.intervalSeconds,240);
+});
+
+test('a lost pause receipt cannot prevent the other plan stopping on the next poll',async t=>{
+    const {save,clock,observe,poll}=await setup(t);
+    await save();clock('11:00:00');await observe(100,'推广中','推广中');
+    const first=await poll();
+    clock('11:00:05');
+    const other=await poll();
+    assert.equal(first.target,'已暂停');assert.equal(other.target,'已暂停');
+    assert.notEqual(first.channel,other.channel);
+    assert.equal(await poll(),null);
+});
+
+test('an unchanged verified reading can replace a snapshot during final authorization',async t=>{
+    const {save,clock,verifiedRead,poll,control}=await setup(t);
+    await save();clock('10:15:00');await verifiedRead(200);
+    const job=await poll();
+    clock('10:15:03');await verifiedRead(200);
+    assert.equal((await control('check',{id:job.id})).status,200);
+    clock('10:15:04');await verifiedRead(201);
+    assert.equal((await control('check',{id:job.id})).status,409);
+    clock('10:15:05');await verifiedRead(200,'已暂停','已暂停',10000);
+    assert.equal((await control('check',{id:job.id})).status,409);
+});
+
+for(const target of ['推广中','已暂停'])test(target+' pre-click failures allow only bounded fresh decisions',async t=>{
+    const {save,clock,observe,poll,control}=await setup(t);
+    const start=target==='推广中';
+    const status=start?'已暂停':'推广中';
+    await save();
+    const tm=s=>clock((start?'10:15:':'11:00:')+String(s).padStart(2,'0'));
+    for(const s of [0,16,32]){
+        tm(s);await observe(100,status);
+        const job=await poll();assert.equal(job?.target,target);
+        if(start)assert.equal(job.budget,600);
+        const fail=await control('result',{id:job.id,channel:job.channel,state:'failed',reason:'precheck'});
+        assert.equal(fail.status,200);
+        tm(s+1);await observe(100,status);assert.equal(await poll(),null);
+    }
+    tm(55);await observe(100,status);assert.equal(await poll(),null);
+});
+
+test('late receipt never overwrites current state; a verified observation persists after going stale',async t=>{
+    const {save,clock,verifiedRead,poll,control,app,base}=await setup(t);
+    await save();clock('11:00:00');await verifiedRead(100,'推广中');
+    const job=await poll();
+    clock('11:01:31');await verifiedRead(150,'推广中');assert.equal(await poll(),null);
+    assert.equal((await control('result',{id:job.id,channel:job.channel,state:'verified',status:job.target})).status,409);
+    assert.equal((await app.get(base)).body.control.job.state,'unknown');
+    clock('11:02:00');await verifiedRead(150);
+    clock('11:03:31');
+    const current=(await app.get(base)).body.control;
+    assert.deepEqual(current.holds,{});assert.ok(current.job.resolvedAt);
+});
+
+test('a heartbeat cannot claim jobs; an active device guard prevents reserving a new start',async t=>{
+    const {save,clock,observe,control,base,app}=await setup(t);
+    await save();clock('10:15:00');await observe(200);
+    const device={page:'ready',fast:true,standard:false,pending:1};
+    await control('pulse',device);
+    assert.equal((await app.get(base)).body.control.online,false);
+    assert.equal((await control('poll',{device})).body.job,null);
+    const info=(await app.get(base)).body.control;
+    assert.equal(info.device.pending,1);assert.equal(info.holds.fast,'locked');
+    assert.deepEqual(info.runs,{});
+    device.fast=false;
+    assert.equal((await control('poll',{device})).body.job,null);
+    device.pending=0;
+    const job=(await control('poll',{device})).body.job;
+    assert.equal(job.target,'推广中');
+});
+
+test('segment risk projection uses only consecutive verified readings and never changes the cap',async t=>{
+    const {save,clock,verifiedRead,receipt,poll,base,app}=await setup(t);
+    await save();clock('10:15:00');await verifiedRead(200);await receipt(await poll());
+    clock('10:15:10');await verifiedRead(400,'推广中');
+    clock('10:15:30');await verifiedRead(600,'推广中');
+    const info=(await app.get(base)).body.control.runs.fast;
+    assert.equal(info.projectedFen,200);assert.equal(info.sampleSeconds,20);
+    assert.equal(await poll(),null);
+    clock('10:15:35');await verifiedRead(700,'推广中');assert.equal((await poll()).target,'已暂停');
+});
+
+test('a changed spend or platform limit invalidates a pre-click start retry',async t=>{
+    const {save,clock,observe,control,poll}=await setup(t);
+    await save();clock('10:15:00');await observe(100);
+    const job=await poll();
+    await control('result',{id:job.id,channel:job.channel,state:'failed',reason:'precheck'});
+    clock('10:15:16');await observe(110);assert.equal(await poll(),null);
+    clock('10:15:32');await observe(100,'已暂停','已暂停',10000);assert.equal(await poll(),null);
+});
+
+test('unacknowledged receipts never prevent the other plan from stopping',async t=>{
+    const {save,clock,observe,control}=await setup(t);
+    await save();clock('10:15:00');await observe(100,'已暂停','推广中');
+    const device={page:'ready',fast:true,standard:false,pending:1};
+    const {job}=(await control('poll',{device})).body;
+    assert.equal(job.channel,'standard');assert.equal(job.target,'已暂停');
+});
+
+test('safety stop precheck can recover after midnight with no new draft',async t=>{
+    const {rows,save,clock,poll,observe,receipt,control,time}=await setup(t);
+    rows.fast.windows=[{start:'23:50',end:'24:00',fen:500}];
+    await save();clock('23:59:30');await observe();await receipt(await poll());
+    clock('24:00:00');const stop=await poll();
+    await control('result',{id:stop.id,channel:stop.channel,state:'failed',reason:'precheck'});
+    t.mock.timers.setTime(time('24:00:00')+16000);
+    await observe(0,'推广中');
+    const again=await poll();
+    assert.equal(again?.target,'已暂停');assert.notEqual(again.id,stop.id);
+});

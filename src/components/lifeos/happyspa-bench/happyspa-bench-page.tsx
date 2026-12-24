@@ -9,6 +9,8 @@ const money = (fen: number | null) => fen === null ? '待确认' : `¥${(fen / 1
 const stateLabel = (state: string) => state === 'fresh' ? '已确认' : state === 'stale' ? '已过期' : state === 'failed' ? '失败' : '待确认'
 
 export function HappySpaBenchPage() {
+  const promotionHref = (process.env.NEXT_PUBLIC_LIFEOS_BASE_PATH || '/workbench') + '/promotion/'
+  const promotionLink = <a href={promotionHref} className="inline-flex min-h-10 items-center rounded-md bg-teal-800 px-4 py-2 text-sm font-medium text-white hover:bg-teal-900">推广通</a>
   const snapshot = useQuery({
     queryKey: ['happyspa-bench', 'snapshot'],
     queryFn: () => apiGet<HappySpaBenchSnapshot>('/api/happyspa-bench/snapshot'),
@@ -17,8 +19,8 @@ export function HappySpaBenchPage() {
   const data = snapshot.data
   const max = data?.plan.accountDailyBudgetFen ?? 12000
 
-  if (snapshot.isLoading) return <div className="mx-auto max-w-7xl p-5 text-sm text-muted-foreground">正在读取 HappyspaBench 只读快照…</div>
-  if (snapshot.isError || !data) return <div className="mx-auto max-w-7xl p-5"><p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">快照不可用，未展示成功状态，也没有执行任何广告操作。</p></div>
+  if (snapshot.isLoading) return <div className="mx-auto max-w-7xl p-5 text-sm text-muted-foreground">{promotionLink} 正在读取 HappyspaBench 只读快照…</div>
+  if (snapshot.isError || !data) return <div className="mx-auto max-w-7xl p-5">{promotionLink}<p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">快照不可用，未展示成功状态，也没有执行任何广告操作。</p></div>
 
   const cards = [
     ['今日额度', money(data.plan.accountDailyBudgetFen), '运营声明的全账户上限'],
@@ -31,6 +33,7 @@ export function HappySpaBenchPage() {
     <header className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-4">
       <div><p className="text-xs font-semibold uppercase tracking-[0.14em] text-teal-700">myOS / HappyspaBench</p><h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-950">极速推只读投放看板</h1><p className="mt-1 text-sm text-slate-600">任务 {data.taskId} · 同名标签 HappyspaBench · 北京时间</p></div>
       <span className="inline-flex items-center gap-2 rounded-md border border-teal-200 bg-teal-50 px-3 py-2 text-xs font-medium text-teal-800"><ShieldCheck className="h-4 w-4" />只读，不含广告控制</span>
+      {promotionLink}
     </header>
 
     <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-label="今日预算概览">{cards.map(([label, value, note]) => <article key={label} className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm shadow-slate-200/60"><p className="text-xs text-slate-500">{label}</p><p className="mt-2 text-2xl font-semibold tracking-tight text-slate-950">{value}</p><p className="mt-1 text-xs text-slate-500">{note}</p></article>)}</section>

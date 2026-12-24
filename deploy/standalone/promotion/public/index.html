@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>推广通 | myOS</title>
+<link rel="stylesheet" href="./daily-operations.css">
+<script defer src="./daily-operations.js"></script>
+</head><body><main>
+        <section class="content-page admin-content-page" id="dailyOperationsPage">
+            <div class="admin-page-header">
+                <div class="ops-heading">
+                    <h2 id="operationsTitle">推广通</h2>
+                    <time id="operationsDay"></time>
+                    <div id="promotionVerification" hidden>
+                        <span id="verificationMessage" role="status"></span>
+                        <span id="verificationSchedule"></span>
+                    </div>
+                </div>
+                <div class="admin-page-actions">
+                    <button type="button" id="verifyPromotion" class="btn-primary" hidden disabled>
+                        <span id="verificationLabel">立即核验</span><small id="verificationCountdown"></small>
+                    </button>
+                    <button type="button" class="btn-secondary" id="refreshOperations">
+                        <span id="refreshOperationsLabel" role="status">刷新</span>
+                    </button>
+                    <button type="button" class="btn-secondary" id="backToWorkbench"><span>返回工作台</span></button>
+                </div>
+            </div>
+            <div class="admin-page-body">
+                <div id="operationsStatus" role="status"></div>
+                <div id="promotionOverview" hidden></div>
+                <dialog id="promotionConfirm" aria-labelledby="promotionConfirmTitle" aria-describedby="promotionConfirmNote">
+                    <h3 id="promotionConfirmTitle"></h3>
+                    <p id="promotionConfirmNote"></p>
+                    <div><button type="button" class="btn-secondary" autofocus>取消</button>
+                        <button type="button" class="btn-primary" id="confirmPromotion"></button></div>
+                </dialog>
+                <div id="operationsDraft"></div>
+                <div id="operationsDetail"></div>
+            </div>
+        </section>
+<p role="status" id="promotionNotice" hidden></p></main></body></html>

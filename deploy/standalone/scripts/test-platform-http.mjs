@@ -250,6 +250,14 @@ try {
   assert.equal(bLogin.status, 200)
   assert.equal((await bLogin.clone().json()).account.role, 'member')
   const bCookie = cookieOf(bLogin)
+  const promotion = (path, cookie) => fetch(base + '/workbench/' + path, {
+    headers: cookie ? { ...proxyHeaders, cookie } : proxyHeaders,
+  })
+  for (const path of ['promotion/', 'promotion/daily-operations.js', 'api/promotion']) {
+    assert.equal((await promotion(path)).status, 403)
+    assert.equal((await promotion(path, bCookie)).status, 403)
+    assert.equal((await promotion(path, ownerCookie)).status, 200)
+  }
   const bHeaders = { ...proxyHeaders, cookie: bCookie }
   const bSession = await (await fetch(`${base}/api/platform/session`, { headers: bHeaders })).json()
   assert.equal(bSession.principal.role, 'member')

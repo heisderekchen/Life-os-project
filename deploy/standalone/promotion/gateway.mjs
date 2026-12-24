@@ -1,0 +1,60 @@
+import { DatabaseSync } from 'node:sqlite'
+import { readFileSync } from 'node:fs'
+import { adapt } from './src/adapter.mjs'
+import { dailyOperations, syncOperations } from './src/daily-operations.mjs'
+import { json } from './src/app/response.mjs'
+
+export const businessDay=()=>new Date(Date.now()+28800000).toISOString().slice(0,10)
+export function openStore(file) {
+    const db=new DatabaseSync(file)
+    try {
+        db.exec('PRAGMA busy_timeout=1500; PRAGMA foreign_keys=ON;')
+        db.exec(readFileSync(new URL('./schema.sql',import.meta.url),'utf8'))
+        return db
+    } catch(error) {db.close();throw error}
+}
+
+const assets=new Map([['','text/html'],['daily-operations.css','text/css'],['daily-operations.js','text/javascript']])
+const denied=()=>json({error:'Forbidden'},403)
+export function promotionModule(file,base,settings) {
+    let sqlite, adapter
+    const page=base+'/promotion/', api=base+'/api/promotion'
+    const distinct = token => token && ![settings.HAPPYSPA_BENCH_OUTBOX_TOKEN,settings.AUTH_SECRET,
+        settings.PERSONAL_WORKBENCH_ENTRY_KEY].includes(token) ? token : undefined
+    const env={
+        DAILY_OPERATIONS_SYNC_TOKEN:distinct(settings.MYOS_PROMOTION_SYNC_TOKEN),
+        PROMOTION_CONTROL_TOKEN:distinct(settings.MYOS_PROMOTION_CONTROL_TOKEN),
+        PROMOTION_SCHEDULE_ENABLED:settings.MYOS_PROMOTION_SCHEDULE_ENABLED,
+        get DB(){
+            if(!sqlite)sqlite=openStore(file)
+            return adapter ??= adapt(sqlite)
+        }
+    }
+    return {
+        matches:path=>path.startsWith(page)||path===api||path===api+'/sync',
+        close:()=>sqlite?.close(),
+        async handle(request,owner,secure,allowWrite) {
+            const url=new URL(request.url), path=url.pathname
+            if(!secure)return denied()
+            if(path===api+'/sync'){
+                // A session or outbox token cannot substitute for a collector/control credential.
+                if(request.headers.has('origin') || request.headers.has('cookie') ||
+                    !/^application\/json(?:\s*;|$)/i.test(request.headers.get('content-type')||''))return denied()
+                return syncOperations(request,env,businessDay())
+            }
+            if(!owner || request.headers.has('authorization'))return denied()
+            if(path===api){
+                if(request.method!=='GET' && !allowWrite)return denied()
+                return dailyOperations(request,env,url,businessDay(),owner.username)
+            }
+            const asset=path.slice(page.length)
+            if(request.method!=='GET'||!assets.has(asset))return json({error:'Not found'},404)
+            const data=readFileSync(new URL('./public/'+(asset||'index.html'),import.meta.url))
+            return new Response(data,{headers:{
+                'content-type':assets.get(asset)+'; charset=utf-8',
+                'cache-control':'private, no-store',
+                'content-security-policy':"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+            }})
+        }
+    }
+}

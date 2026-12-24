@@ -1,3 +1,4 @@
+import { promotionModule } from './promotion/gateway.mjs'
 import { createFashionRouter } from './fashion/router.mjs'
 import { createServer, request as httpRequest } from 'node:http'
 import { timingSafeEqual } from 'node:crypto'
@@ -464,6 +465,7 @@ async function handlePlatformRequest(req, res, requestUrl, principal) {
   return sendWebResponse(res, response, { 'cache-control': 'no-store' })
 }
 
+const promotions = promotionModule(join(dirname(DB_PATH), 'promotion.db'), BASE_PATH, process.env)
 const handleFashion = createFashionRouter({
   dataDir: join(dirname(DB_PATH), 'fashion-workbench'),
   deepseekRelay: process.env.FASHION_DEEPSEEK_RELAY || 'https://happyspa.dev/fashion-source/deepseek',
@@ -500,6 +502,12 @@ async function handleHttpRequest(req, res) {
   let principal = null
   try { principal = await resolvePrincipal(env, cookie(req)) } catch { principal = null }
   const moduleAuth = moduleAuthForPrincipal(principal)
+
+  if (promotions.matches(pathname)) {
+    const response = await promotions.handle(await toWebRequest(req, requestUrl), moduleAuth,
+      forwardedSecure(req), mutationRequestAllowed(req))
+    return sendWebResponse(res, response, { 'cache-control': 'no-store' })
+  }
 
   const directAuthPath = pathname.startsWith('/api/personal-workbench/') ? pathname : null
   if (directAuthPath && await handlePublicAuth(req, res, directAuthPath, requestUrl)) return
@@ -616,5 +624,5 @@ server.listen(PORT, LISTEN_HOST)
 if (RECURRENCE_ENABLED) {
   setInterval(() => { processLifeOsRecurringTasks(env).catch(error => console.error('Life OS recurrence runner failed', error?.message || 'unknown')) }, 60_000).unref()
 }
-process.on('SIGTERM', () => { server.close(); next.kill('SIGTERM'); sqlite.close() })
-process.on('SIGINT', () => { server.close(); next.kill('SIGINT'); sqlite.close() })
+process.on('SIGTERM', () => { server.close(); next.kill('SIGTERM'); promotions.close(); sqlite.close() })
+process.on('SIGINT', () => { server.close(); next.kill('SIGINT'); promotions.close(); sqlite.close() })

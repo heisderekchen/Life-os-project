@@ -93,6 +93,7 @@ jobs:
       - run: node deploy/standalone/scripts/test-task-notes.mjs
       - run: node deploy/standalone/scripts/test-platform-migration.mjs
       - run: node deploy/standalone/scripts/test-happyspa-bench.mjs
+      - run: node --test deploy/standalone/promotion/tests/*.test.mjs
       - run: node deploy/standalone/scripts/test-http.mjs
       - run: node deploy/standalone/scripts/test-platform-http.mjs
       - run: node deploy/standalone/scripts/test-owner-password-setup.mjs
