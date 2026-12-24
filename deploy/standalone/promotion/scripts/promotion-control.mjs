@@ -38,6 +38,8 @@ export function merchantRow({url,id,name,job,apply,inspect=false,marker,checkOnl
     if (inspect) return {status};
     if (Date.now()>=job.expiresAt ||
         new Date(Date.now()+28800000).toISOString().slice(0,10)!==job.day) return null;
+    if (!start && [...document.querySelectorAll('.merchant-modal,dialog[open],[role=dialog],[role=alertdialog],.ant-modal-content,.ant-popover-inner,.ant-dropdown-menu')]
+            .some(el=>el.getClientRects?.().length && getComputedStyle(el).visibility==='visible'))return null;
     if (checkOnly) return control;
     if (probe) return {candidate:true};
     if (!/^[a-f0-9-]{36}$/.test(marker || '')) return null;
@@ -48,6 +50,7 @@ export function merchantRow({url,id,name,job,apply,inspect=false,marker,checkOnl
     window[dispatch]='event_missing';
     let consumed=false;
     const gate=event=>{
+        if(consumed && !start && !control.contains(event.target))return;
         let valid=false;
         try {
             valid=!consumed && event.isTrusted && control.contains(event.target) &&
@@ -60,6 +63,11 @@ export function merchantRow({url,id,name,job,apply,inspect=false,marker,checkOnl
         }
         if (!valid || event.type==='click') {
             if (!consumed) window[dispatch]=valid?'click_dispatched':'event_blocked';
+            if(valid && !start){
+                const key=Symbol.for('happyspa.pause.'+marker);
+                window[key]=id;
+                setTimeout(()=>{delete window[key]},12000);
+            }
             consumed=true;
             control.removeAttribute('data-core-control');
         }
@@ -120,12 +128,71 @@ export async function inspectPlans(page) {
     return states;
 }
 
-// Return only fixed categories. Never log merchant text or confirm a second prompt.
-function outcome({id,target}) {
-    const visible=selector=>[...document.querySelectorAll(selector)].some(el=>
-        el.getClientRects().length && getComputedStyle(el).visibility==='visible');
-    if (visible('dialog[open],[role=dialog],[role=alertdialog],.ant-modal-content,.ant-popover-inner,.ant-dropdown-menu')) return 'prompt';
-    if (visible('[role=alert],.ant-message-error,.ant-notification-notice-error')) return 'alert';
+// Runs in the merchant document. A generic dialog, another plan or any
+// ambiguous action must never become a confirmation for a paid operation.
+export function outcome({id,target,job,url,name,marker,arm=false,after=false}) {
+    const visible=el=>el.getClientRects().length && getComputedStyle(el).visibility==='visible';
+    const find=selector=>[...document.querySelectorAll(selector)].filter(visible);
+    const active='推广中';
+    const getConfirmation=()=>{
+        if(target!=='已暂停' || job?.target!==target || Date.now()>=job.expiresAt ||
+            location.href.split(/[?#]/)[0]!==url || !document.querySelector('input[value=TODAY]')?.checked ||
+            new Date(Date.now()+28800000).toISOString().slice(0,10)!==job.day ||
+            !document.body.innerText.split('\n').includes(job.day))return null;
+        const rows=document.querySelectorAll('tr[data-row-key="'+id+'"]');
+        const cells=rows[0]?.cells;
+        if(rows.length!==1 || cells[0].innerText.trim()!==active ||
+           !cells[1]?.innerText.includes('高新园店') || cells[2]?.innerText.trim().split('\n')[0]!==name)return null;
+        const modals=find('.merchant-modal');
+        const modal=modals[0];
+        if(modals.length!==1 || find('dialog[open],[role=dialog],[role=alertdialog],.ant-modal-content,.ant-popover-inner,.ant-dropdown-menu')
+            .some(el=>!modal.contains(el)&&!el.contains(modal)) ||
+            find('[role=alert],.ant-message-error,.ant-notification-notice-error').length ||
+            [...modal.querySelectorAll('input,select,textarea,[contenteditable=true]')].some(visible))return null;
+        const fast=job.channel==='fast';
+        const title=fast?'真的要暂停推广吗':'暂停将失去推广带来的客流，确认暂停吗';
+        const text=modal.innerText.replace(/\s/g,'');
+        if(!text.includes(title) || (fast?!text.includes('继续推广'):!text.includes('取消')))return null;
+        const buttons=[...modal.querySelectorAll(fast?'div.fast-cpc-pause__modal-footer-confirm':'.merchant-modal__footer button')]
+            .filter(el=>visible(el)&&el.innerText.trim()===(fast?'仍要暂停':'暂停'));
+        const btn=buttons[0];
+        if(buttons.length!==1 || btn.closest('[disabled],[aria-disabled=true],[inert],.disabled') ||
+            getComputedStyle(btn).pointerEvents==='none' || Number(getComputedStyle(btn).opacity)<=0)return null;
+        return btn;
+    };
+    const signal=Symbol.for('happyspa.confirm.'+marker);
+    if(arm){
+        if(!/^[a-f0-9-]{36}$/.test(marker || ''))return false;
+        const btn=getConfirmation();
+        if(!btn || window[signal] || window[Symbol.for('happyspa.pause.'+marker)]!==id)return false;
+        window[signal]='armed';
+        btn.setAttribute('data-pause-confirm',marker);
+        const gate=e=>{
+            let valid=false;
+            try{
+                valid=window[signal]==='armed' && e.isTrusted && btn.contains(e.target) &&
+                    btn.getAttribute('data-pause-confirm')===marker && getConfirmation()===btn;
+            }catch{ /* fail closed on a changed document */ }
+            if(!valid){e.preventDefault();e.stopImmediatePropagation()}
+            if(!valid || e.type==='click'){
+                if(window[signal]==='armed')window[signal]=valid?'confirmed':'blocked';
+                btn.removeAttribute('data-pause-confirm');
+            }
+        };
+        const types=['pointerdown','mousedown','click'];
+        for(const type of types)window.addEventListener(type,gate,true);
+        setTimeout(()=>{
+            for(const type of types)window.removeEventListener(type,gate,true);
+            btn.removeAttribute('data-pause-confirm');
+            delete window[signal];
+        },4500);
+        return true;
+    }
+    if(find('[role=alert],.ant-message-error,.ant-notification-notice-error').length)return 'alert';
+    if(find('.merchant-modal,dialog[open],[role=dialog],[role=alertdialog],.ant-modal-content,.ant-popover-inner,.ant-dropdown-menu').length){
+        if(after)return null;
+        return getConfirmation()?'pause_prompt':'prompt';
+    }
     return document.querySelector('tr[data-row-key="'+id+'"]')?.cells[0]?.innerText.trim()===target?'target':null;
 }
 
@@ -164,19 +231,37 @@ export async function applyPlan(page,job,trace=()=>{},confirmStart,beforePauseCl
             if (Date.now()>=job.expiresAt) return {state:'failed'};
             attempted=true;
             trace('click_requested');
-            const check={id,target:job.target};
+            const check={...scope,target:job.target,marker};
+            let dispatched=false;
             try {
                 await page.click('css=tr[data-row-key="'+id+'"] + tr.promo-list-expand-row .launch-expanded-row button.edit-btn[data-core-control="'+marker+'"]',
                     {clickCount:1,timeout:3000});
                 trace('click_returned');
                 const signal=await page.evaluate(({marker})=>window[Symbol.for('happyspa.dispatch.'+marker)],{marker});
+                dispatched=signal==='click_dispatched';
                 if (['click_dispatched','event_blocked','event_missing'].includes(signal)) trace(signal);
                 await page.waitForFunction(outcome,check,{timeout:6500});
             } catch { trace('interaction_unconfirmed') }
-            const observed=await page.evaluate(outcome,check);
+            let observed=await page.evaluate(outcome,check);
+            if(observed==='pause_prompt'){
+                trace('pause_prompt');
+                if(!dispatched || job.target!=='已暂停' || !(await page.evaluate(outcome,{...check,arm:true}))){
+                    trace('prompt');
+                    return {state:'unknown'};
+                }
+                trace('pause_confirm_requested');
+                await page.click('css=[data-pause-confirm="'+marker+'"]',{clickCount:1,timeout:3000});
+                const confirmed=await page.evaluate(key=>window[Symbol.for('happyspa.confirm.'+key)],marker);
+                if(confirmed!=='confirmed'){trace('prompt');return {state:'unknown'}}
+                trace('pause_confirm_dispatched');
+                await page.waitForFunction(outcome,{...check,after:true},{timeout:6500}).catch(()=>{trace('confirmation_timeout')});
+                observed=await page.evaluate(outcome,check);
+                if(observed==='pause_prompt')observed='prompt';
+            }
+            if(observed==='target' && job.target==='已暂停')trace('target_seen');
             if (observed==='prompt' || observed==='alert') {
                 trace(observed);
-                return {state:'unknown'};
+                if(job.target!=='已暂停'||!getReadPage)return {state:'unknown'};
             }
         } else if (result.status!==job.target) return {state:'failed'};
         // Even if the target wait timed out, reopen once to read back. Never repeat the click.
@@ -223,7 +308,67 @@ async function readProtectedPlan(page,job){
     const row=await page.evaluate(merchantRow,{url:listURL,id,name,job,apply:false});
     return job.day===shopDay() && Date.now()<job.expiresAt ? row?.status??null : null;
 }
-async function guardedControl(page,job,trace,confirmStart,guard,getReadPage){
+// Retry only inside the same live command after a dispatched pause and
+// independent proof the plan stayed active. A restart never inherits this loop.
+export async function executePause(page,job,trace,guard,getReadPage,authorize){
+    if(job.target!=='已暂停'||![1,2,3].includes(job.pauseAttempt)||!getReadPage)return {state:'failed'};
+    let clicked=false;
+    for(let attempt=job.pauseAttempt;attempt<=3;attempt++){
+        const retry=attempt!==job.pauseAttempt;
+        const current={...job};
+        let permitted=false;
+        const before=async()=>{
+            if(permitted)return true;
+            if(retry){
+                if(Date.now()+15000>=job.expiresAt || !await guard.locked(job.channel))return false;
+                const grant=await authorize(attempt);
+                if(!grant?.valid || !Number.isSafeInteger(grant.deadline))return false;
+                current.expiresAt=Math.min(current.expiresAt,grant.deadline);
+                if(Date.now()+10000>=current.expiresAt)return false;
+                trace('pause_retry_'+attempt);
+            }else{
+                try{await guard.set(job.channel,true)}
+                catch{trace('guard_storage_error');throw Error('Pause guard unavailable')}
+                trace('guard_locked');
+            }
+            permitted=true;
+            return true;
+        };
+        const events=[];
+        const record=step=>{events.push(step);trace(step)};
+        try{
+            if(retry){
+                if(Date.now()+15000>=current.expiresAt)break;
+                const reader=await getReadPage();
+                if(!reader || reader===page)break;
+                const state=await readProtectedPlan(reader,current);
+                if(!state)break;
+                if(state==='已暂停'){
+                    if(await readProtectedPlan(page,current)==='已暂停')return {state:'verified',status:state};
+                    break;
+                }
+                if(state!=='推广中')break;
+            }
+            const next=await applyPlan(page,current,record,null,before,getReadPage);
+            clicked ||= events.includes('click_requested');
+            if(next.state==='verified')return next;
+            if(!clicked){
+                if(permitted && next.state==='failed'){
+                    await guard.set(job.channel,false);
+                    trace('guard_rolled_back');
+                }
+                return next;
+            }
+            // An interrupted retry cannot convert a previous click into a precheck failure.
+            if(!events.includes('click_dispatched') || !events.includes('target_not_observed') ||
+                events.includes('target_seen') || events.includes('alert') || events.includes('prompt') || !getReadPage || !authorize)break;
+            if(attempt===3){trace('pause_attempts_exhausted');break}
+        }catch{trace('pause_retry_unavailable');break}
+    }
+    trace('pause_attention_required');
+    return {state:'unknown'};
+}
+async function guardedControl(page,job,trace,confirmStart,guard,getReadPage,authorize){
     const channel=job.channel;
     if(!Object.hasOwn(plans,channel)||!['推广中','已暂停'].includes(job.target)||
        job.day!==shopDay()||!(Date.now()<job.expiresAt))return {state:'failed'};
@@ -251,6 +396,13 @@ async function guardedControl(page,job,trace,confirmStart,guard,getReadPage){
             if(job.target==='推广中'){trace('guard_start_blocked');return {state:'unknown'}}
             return {state:'verified',status};
         }
+    }
+    if(job.target==='已暂停' && [1,2,3].includes(job.pauseAttempt) && getReadPage){
+        const result=await executePause(page,job,trace,guard,getReadPage,authorize);
+        if(result.state==='verified'){
+            try{await guard.set(channel,false);trace('guard_released')}catch{trace('guard_storage_error')}
+        }
+        return result;
     }
     let armed=false;
     const beforePauseClick=scheduled&&job.target==='已暂停'?async()=>{
@@ -388,7 +540,8 @@ export async function pollControl(page,options) {
     trace('claimed');
     const old=startedAt && !((job.requestedAt??job.expiresAt-90000)>=startedAt);
     const result=old?{state:'failed'}:
-        await guardedControl(page,job,trace,async()=> (await send('check',{id:job.id})).valid===true,guard,getReadPage);
+        await guardedControl(page,job,trace,async()=> (await send('check',{id:job.id})).valid===true,guard,getReadPage,
+            attempt=>send('check',{id:job.id,channel:job.channel,target:'已暂停',attempt}));
     trace(result.state);
     const receipt={id:job.id,channel:job.channel,...result};
     if(queue){

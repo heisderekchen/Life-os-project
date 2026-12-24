@@ -179,6 +179,6 @@ export async function schedulePoll(db,day,now,ttl,device=null) {
         .bind(day,channel,start,end,spent,id,id,previous??null));
     const [result]=await db.batch(statements);
     if(!result.meta.changes)return null;
-    return {id,day,channel,target,scheduled:true,requestedAt:now,
+    return {id,day,channel,target,scheduled:true,requestedAt:now,...(target===paused?{pauseAttempt:attempt}:{}),
         expiresAt:Math.min(now+ttl,end??Infinity),budget:limit??null,platformBudget:platform??null};
 }

@@ -108,6 +108,32 @@ export async function requestControl(request,env,day,actor) {
     return result.meta.changes ? json({state:'queued'}) : stale();
 }
 
+// Grant the next pause attempt once, while the original command still owns
+// this plan. A previous slot's failure cannot interrupt a new slot.
+async function approvePauseRetry(db,day,now,{id,channel,attempt}) {
+    if(![2,3].includes(attempt)||!['fast','standard'].includes(channel))return stale();
+    const row=await db.prepare(`SELECT c.revision,c.requested_ms,d.plan,c.actor
+        FROM promotion_commands c LEFT JOIN daily_operations_drafts d ON d.business_date=c.business_date
+        WHERE c.request_id=? AND c.channel=? AND c.business_date=? AND c.target='已暂停'
+        AND c.state='running' AND c.requested_ms>? AND COALESCE(d.revision,'new')=c.revision`)
+        .bind(id,channel,day,now-TTL+15000).first();
+    if(!row)return stale();
+    const draft=JSON.parse(row.plan||'null');
+    if(row.actor==='scheduler'&&!draft?.automatic)return stale();
+    const starts=draft?.automatic ? draft[channel].windows.map(w=>Date.parse(day+'T'+w.start+':00+08:00')) : [];
+    const deadline=Math.min(row.requested_ms+TTL, ...starts.filter(t=>t>row.requested_ms));
+    if(now+15000>=deadline)return stale();
+    const result=await db.prepare(`INSERT INTO promotion_execution(request_id,attempt)
+        SELECT request_id,? FROM promotion_commands WHERE request_id=? AND state='running'
+        AND revision=COALESCE((SELECT revision FROM daily_operations_drafts WHERE business_date=?),'new')
+        AND NOT EXISTS(SELECT 1 FROM promotion_commands WHERE channel=? AND requested_ms>? AND business_date=?)
+        AND COALESCE((SELECT attempt FROM promotion_execution WHERE request_id=?),1)=?
+        ON CONFLICT(request_id) DO UPDATE SET attempt=excluded.attempt
+            WHERE promotion_execution.outcome IS NULL AND promotion_execution.resolved_ms IS NULL`)
+        .bind(attempt,id,day,channel,row.requested_ms,day,id,attempt-1).run();
+    return result.meta.changes?json({valid:true,deadline}):stale();
+}
+
 export async function runControl(request,env,day,task) {
     const now=Date.now(), db=env.DB;
     if(task==='control-pulse'){
@@ -119,6 +145,7 @@ export async function runControl(request,env,day,task) {
     if (task==='control-check') {
         const body=await request.json().catch(()=>null);
         if(env.PROMOTION_SCHEDULE_ENABLED!=='1' || typeof body?.id!=='string')return stale();
+        if(body.target==='已暂停')return approvePauseRetry(db,day,now,body);
         // A newer *verified* read is safe only if the protected values are unchanged.
         const row=await db.prepare(`SELECT c.channel,c.captured_ms,r.initial_fen,e.platform_fen,
             s.captured_at,json_extract(s.payload,'$.day') AS day,json_extract(s.payload,'$.flows') AS flows,
@@ -173,6 +200,7 @@ export async function runControl(request,env,day,task) {
             return json({job:null});
         }
         return json({job:{id:row.request_id,day,channel:row.channel,target:row.target,
+            ...(row.target==='已暂停'?{pauseAttempt:1}:{}),
             expiresAt:row.requested_ms+TTL,budget,platformBudget:flow.metrics.budget??null}});
     }
     if (task!=='control-result') return json({error:'无效操作'},400);
