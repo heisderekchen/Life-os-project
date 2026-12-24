@@ -389,3 +389,55 @@ test('stale pause stays rejected across a new slot, revision change or wrong pla
     clock('10:14:30');await save(version);
     assert.equal((await check('fast')).status,409);
 });
+
+test('a confirmed pre-click lock write failure can recover on a fresh active read, at most three times',async t=>{
+    const {save,clock,control,observe}=await setup(t);
+    const device={page:'ready',fast:false,standard:false,pending:0};
+    const poll=async overrides=>(await control('poll',{device:{...device,...overrides}})).body.job;
+    await save();
+    for (const [index,second] of [0,18,36].entries()){
+        clock('11:00:'+String(second).padStart(2,'0'));
+        await observe(100,'推广中');
+        if(index){
+            assert.equal(await poll({fast:true}),null);
+            assert.equal(await poll({pending:1}),null);
+        }
+        const stop=await poll();
+        assert.equal(stop?.target,'已暂停');
+        assert.equal(stop.pauseAttempt,index+1);
+        const fail=await control('result',{id:stop.id,channel:'fast',state:'failed',reason:'storage'});
+        assert.equal(fail.status,200);
+        clock('11:00:'+String(second+2).padStart(2,'0'));
+        await observe(100,'推广中');
+        assert.equal(await poll(),null);
+    }
+    clock('11:00:54');await observe(100,'推广中');assert.equal(await poll(),null);
+});
+for(const condition of ['unknown','next slot','near slot','stale','changed revision','paused','no device']){
+    test('lock storage failure cannot authorize a retry on '+condition,async t=>{
+        const {save,clock,control,observe}=await setup(t);
+        const {version}=(await save()).body;
+        const device={page:'ready',fast:false,standard:false,pending:0};
+        clock(condition==='stale'?'10:11:00':'10:14:00');await observe(100,'推广中');
+        const stop=(await control('poll',{device})).body.job;
+        assert.equal(stop.target,'已暂停');
+        assert.equal((await control('result',{id:stop.id,channel:'fast',state:condition==='unknown'?'unknown':'failed',reason:'storage'})).status,200);
+        if(condition==='changed revision')await save(version);
+        clock(condition==='next slot'?'10:15:01':condition==='near slot'?'10:14:53':'10:14:20');
+        await observe(100,condition==='paused'?'已暂停':'推广中');
+        assert.equal((await control('poll',condition==='no device'?{}:{device})).body.job,null);
+    });
+}
+
+test('a storage retry expires before it could pause the next slot',async t=>{
+    const {save,clock,control,observe}=await setup(t);
+    const device={page:'ready',fast:false,standard:false,pending:0};
+    await save();
+    clock('10:14:00');await observe(100,'推广中');
+    const stop=(await control('poll',{device})).body.job;
+    await control('result',{id:stop.id,channel:'fast',state:'failed',reason:'storage'});
+    clock('10:14:20');await observe(100,'推广中');
+    const retry=(await control('poll',{device})).body.job;
+    assert.equal(retry.pauseAttempt,2);
+    assert.equal(retry.expiresAt,Date.now()+40000);
+});

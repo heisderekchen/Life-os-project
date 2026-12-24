@@ -101,7 +101,15 @@ export async function schedulePoll(db,day,now,ttl,device=null) {
             checked+999>=(last.completed_ms??last.requested_ms));
         // Only explicit proof that the browser never attempted a click permits
         // a new decision. Keep retries bounded and require a new observation.
-        const precheck=last?.state==='failed' && last.reason==='precheck' && last.actor==='scheduler'
+        // An uncommitted guard is a pre-click failure only with an explicit failed
+        // receipt. Never retry uncertain delivery, a held plan, or a later slot.
+        const storageStop=last?.target===paused && last.reason==='storage';
+        const nextStart=storageStop?Math.min(...(config?.windows??[]).map(w=>at(day,w.start))
+            .filter(start=>last.requested_ms<start)):Infinity;
+        const storageBeforeClick=storageStop &&
+            device?.page==='ready' && device[channel]===false && device.pending===0 &&
+            now>=last.requested_ms && now-last.requested_ms<ttl && now+15000<nextStart;
+        const precheck=last?.state==='failed' && (last.reason==='precheck' || storageBeforeClick) && last.actor==='scheduler'
             && last.business_date===day && last.revision===(draft?.revision??'new') && last.attempt<3;
         const retry=precheck && fresh && after && now-last.completed_ms>=15000;
         const retryStart=retry && owned && same && last.target===active && m.status===paused &&
@@ -128,7 +136,8 @@ export async function schedulePoll(db,day,now,ttl,device=null) {
         // Stop it rather than assigning a fresh slot allowance halfway through.
         if(retryStop || (due && !(fresh && after && !running)) ||
            (running && after && config && (!same || !safe || wasStopped))){
-            actions.unshift({channel,target:paused,attempt:retryStop?last.attempt+1:1});
+            actions.unshift({channel,target:paused,attempt:retryStop?last.attempt+1:1,
+                end:retryStop && storageBeforeClick?nextStart:undefined});
         } else if(!device?.pending && slot && (!same || retryStart) && safe && after && m.status===paused &&
             collector?.state==='verified' && now-collector.last_poll_ms<90000 && snapshot.captured_at<=now &&
             (!last || last.requested_ms<start || adjacent || retryStart) && now+20000<at(day,slot.end)){
