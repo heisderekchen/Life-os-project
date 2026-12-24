@@ -277,8 +277,12 @@ export async function applyPlan(page,job,trace=()=>{},confirmStart,beforePauseCl
 
 // Persist a separate unresolved-pause latch for each plan; unreadable state fails closed.
 const pauseKey=channel=>'gaoxinyuan:'+plans[channel][0];
-export async function createPauseGuard(file=new URL('./m12-pause-guard.json',import.meta.url)){
-    const fs=await import('node:fs/promises');
+const transientStorage=new Set(['EPERM','EBUSY','EACCES','EAGAIN','EINTR','EMFILE','ENFILE','EIO']);
+const storageDelay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const pendingWrites=new Map();
+export async function createPauseGuard(file=new URL('./m12-pause-guard.json',import.meta.url),
+    {fs,delay=storageDelay}={}){
+    fs??=await import('node:fs/promises');
     const keys=Object.keys(plans).map(pauseKey);
     async function load(){
         const value=JSON.parse(await fs.readFile(file,'utf8'));
@@ -286,16 +290,62 @@ export async function createPauseGuard(file=new URL('./m12-pause-guard.json',imp
            !keys.every(key=>typeof value.locks[key]==='boolean')) throw Error('guard_state_invalid');
         return value;
     }
+    async function persist(channel,locked,trace){
+        const key=pauseKey(channel);
+        if(!keys.includes(key)||typeof locked!=='boolean')throw Error('guard_input_invalid');
+        let expected;
+        for(let attempt=1;attempt<=3;attempt++){
+            let stage=expected?'verify':'read',owned=false;
+            const tmp=new URL(file.href+'.'+crypto.randomUUID()+'.tmp');
+            try{
+                // After a successful rename, retry only the readback, never the write.
+                const value=await load();
+                if(expected){
+                    if(keys.some(k=>value.locks[k]!==expected[k]))throw Error('guard_verify_failed');
+                    return;
+                }
+                if(value.locks[key]===locked)return;
+                value.locks[key]=locked;
+                stage='open';
+                const handle=await fs.open(tmp,'wx',0o600);
+                owned=true;
+                try{
+                    stage='write';
+                    await handle.writeFile(JSON.stringify(value),'utf8');
+                    stage='sync';
+                    await handle.sync();
+                }finally{
+                    try{await handle.close()}catch(error){stage='close';throw error}
+                }
+                stage='rename';
+                await fs.rename(tmp,file);
+                owned=false;
+                expected=value.locks;
+                stage='verify';
+                const current=await load();
+                if(keys.some(k=>current.locks[k]!==value.locks[k]))throw Error('guard_verify_failed');
+                return;
+            }catch(error){
+                trace('guard_fs_'+stage);
+                const code=error?.code;
+                trace(transientStorage.has(code)?'guard_io_'+code.toLowerCase():'guard_io_other');
+                if(attempt===3 || !transientStorage.has(code))throw error;
+            }finally{
+                // Never remove the live guard or a stale file left by another invocation.
+                if(owned)await fs.unlink(tmp).catch(()=>trace('guard_cleanup_failed'));
+            }
+            trace('guard_write_retry_'+(attempt+1));
+            await delay(attempt===1?150:600);
+        }
+    }
     return {
         async locked(channel){return (await load()).locks[pauseKey(channel)]},
-        async set(channel,locked){
-            const value=await load(),key=pauseKey(channel);
-            if(value.locks[key]===locked)return;
-            value.locks[key]=locked;
-            const tmp=new URL(file.href+'.tmp');
-            const handle=await fs.open(tmp,'w');
-            try{await handle.writeFile(JSON.stringify(value),'utf8');await handle.sync()}finally{await handle.close()}
-            await fs.rename(tmp,file);
+        async set(channel,locked,trace=()=>{}){
+            // Serialize updates across both plans and handles in this controller.
+            const prior=pendingWrites.get(file.href)??Promise.resolve();
+            const write=prior.catch(()=>{}).then(()=>persist(channel,locked,trace));
+            pendingWrites.set(file.href,write);
+            try{await write}finally{if(pendingWrites.get(file.href)===write)pendingWrites.delete(file.href)}
         }
     };
 }
@@ -327,7 +377,7 @@ export async function executePause(page,job,trace,guard,getReadPage,authorize){
                 if(Date.now()+10000>=current.expiresAt)return false;
                 trace('pause_retry_'+attempt);
             }else{
-                try{await guard.set(job.channel,true)}
+                try{await guard.set(job.channel,true,trace)}
                 catch{trace('guard_storage_error');throw Error('Pause guard unavailable')}
                 trace('guard_locked');
             }
@@ -354,7 +404,7 @@ export async function executePause(page,job,trace,guard,getReadPage,authorize){
             if(next.state==='verified')return next;
             if(!clicked){
                 if(permitted && next.state==='failed'){
-                    await guard.set(job.channel,false);
+                    await guard.set(job.channel,false,trace);
                     trace('guard_rolled_back');
                 }
                 return next;
@@ -391,7 +441,7 @@ async function guardedControl(page,job,trace,confirmStart,guard,getReadPage,auth
                 trace(status==='推广中'?'guard_still_active':'guard_read_unavailable');
                 return {state:'unknown'};
             }
-            try{await guard.set(channel,false);trace('guard_released')}catch{trace('guard_storage_error');return {state:'unknown'}}
+            try{await guard.set(channel,false,trace);trace('guard_released')}catch{trace('guard_storage_error');return {state:'unknown'}}
             // A held automatic start never dispatches: only a subsequent fresh request may start.
             if(job.target==='推广中'){trace('guard_start_blocked');return {state:'unknown'}}
             return {state:'verified',status};
@@ -400,23 +450,23 @@ async function guardedControl(page,job,trace,confirmStart,guard,getReadPage,auth
     if(job.target==='已暂停' && [1,2,3].includes(job.pauseAttempt) && getReadPage){
         const result=await executePause(page,job,trace,guard,getReadPage,authorize);
         if(result.state==='verified'){
-            try{await guard.set(channel,false);trace('guard_released')}catch{trace('guard_storage_error')}
+            try{await guard.set(channel,false,trace);trace('guard_released')}catch{trace('guard_storage_error')}
         }
         return result;
     }
     let armed=false;
     const beforePauseClick=scheduled&&job.target==='已暂停'?async()=>{
         if(armed)return true;
-        try{await guard.set(channel,true);armed=true;trace('guard_locked');return true}
+        try{await guard.set(channel,true,trace);armed=true;trace('guard_locked');return true}
         catch{trace('guard_storage_error');return false}
     }:undefined;
     const result=await applyPlan(page,job,trace,confirmStart,beforePauseClick,getReadPage);
     // Only a proven pre-click failure may roll back a lock acquired by this invocation.
     if(armed && result.state==='failed'){
-        try{await guard.set(channel,false);trace('guard_rolled_back')}catch{trace('guard_storage_error')}
+        try{await guard.set(channel,false,trace);trace('guard_rolled_back')}catch{trace('guard_storage_error')}
     }
     if(result.state==='verified'&&result.status==='已暂停'){
-        try{if(await guard.locked(channel)){await guard.set(channel,false);trace('guard_released')}}catch{trace('guard_storage_error')}
+        try{if(await guard.locked(channel)){await guard.set(channel,false,trace);trace('guard_released')}}catch{trace('guard_storage_error')}
     }
     return result;
 }
@@ -522,7 +572,11 @@ export async function pollControl(page,options) {
                     continue;
                 }
                 if(state==='已暂停'){
-                    await guard.set(channel,false);
+                    try{await guard.set(channel,false)}
+                    catch{
+                        try{onDiagnostic?.({at:Date.now(),channel,target:state,step:'guard_storage_error'})}catch{}
+                        continue;
+                    }
                     device[channel]=false;
                     try{onDiagnostic?.({at:Date.now(),channel,target:state,step:'guard_released'})}catch{}
                 }
