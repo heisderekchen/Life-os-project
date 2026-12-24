@@ -69,7 +69,11 @@ SELECT business_date, plan FROM daily_operations_drafts ORDER BY business_date;
 
 ### miniDesktop 启停服务
 
-启停服务默认关闭。现有只读核验进程继续独立工作。正式接入前需单独获得授权。工作台服务和 miniDesktop 使用独立的 `MYOS_PROMOTION_CONTROL_TOKEN`，至少 32 个字符，不得复用核验密钥。浏览器和前端不接触密钥。
+启停服务默认关闭。只有工作台所有者通过正式账号登录后，才可在同源会话中向 `/workbench/api/promotion/controller` 发送 JSON 请求管理一台启停设备。GET 查询绑定版本。POST 绑定须明确传入 `{"action":"bind","enableSchedule":true,"fingerprint":"sha256:<独立控制凭据摘要>"}`。设备用独立随机 32 字节的小写十六进制串，摘要算法同采集机。服务端仅存摘要。已设置控制环境密钥时，以环境配置为准，不允许网页覆盖。
+
+绑定会同时开通手动启停和调度能力，保留人工模式。已有今天或未来托管配置、仍有效的待执行或执行中指令时会拒绝绑定。绑定后等新设备的启停和调度心跳均在线，再由使用者自行选择「保存并托管」。解除绑定时 POST `{"action":"revoke","revision":"<当前绑定版本>"}`。解绑前先确认实际投放状态，解绑不会暂停广告。采集机独立运行。
+
+使用服务器环境密钥时，工作台服务和 miniDesktop 使用独立的 `MYOS_PROMOTION_CONTROL_TOKEN`，至少 32 个字符，不得复用核验密钥。浏览器和前端不接触密钥。
 
 暂停失败、回执丢失或状态不明时，按计划阻止再次自动启停，约每 45 秒请求只读核验。另一计划可独立执行。心跳只代表通道在线。若仍显示推广中，请在经营宝核对并人工暂停，等待新读数确认。
 

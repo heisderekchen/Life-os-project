@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
 import { readFileSync } from 'node:fs'
-import { collectorBinding } from './src/collector.mjs'
+import { collectorBinding, controllerBound } from './src/collector.mjs'
 import { adapt } from './src/adapter.mjs'
 import { dailyOperations, syncOperations } from './src/daily-operations.mjs'
 import { json } from './src/app/response.mjs'
@@ -23,19 +23,23 @@ export function promotionModule(file,base,settings) {
     const distinct = token => token && ![settings.HAPPYSPA_BENCH_OUTBOX_TOKEN,settings.AUTH_SECRET,
         settings.PERSONAL_WORKBENCH_ENTRY_KEY].includes(token) ? token : undefined
     const env={
+        fixedController:Boolean(settings.MYOS_PROMOTION_CONTROL_TOKEN),
         fixedCollector:Boolean(settings.MYOS_PROMOTION_SYNC_TOKEN),
         reservedKeys:[settings.AUTH_SECRET, settings.PERSONAL_WORKBENCH_ENTRY_KEY,
-            settings.HAPPYSPA_BENCH_OUTBOX_TOKEN, settings.MYOS_PROMOTION_CONTROL_TOKEN].filter(Boolean),
+            settings.HAPPYSPA_BENCH_OUTBOX_TOKEN, settings.MYOS_PROMOTION_CONTROL_TOKEN, settings.MYOS_PROMOTION_SYNC_TOKEN].filter(Boolean),
         DAILY_OPERATIONS_SYNC_TOKEN:distinct(settings.MYOS_PROMOTION_SYNC_TOKEN),
         PROMOTION_CONTROL_TOKEN:distinct(settings.MYOS_PROMOTION_CONTROL_TOKEN),
-        PROMOTION_SCHEDULE_ENABLED:settings.MYOS_PROMOTION_SCHEDULE_ENABLED,
+        get boundController(){return controllerBound(this)},
+        get PROMOTION_SCHEDULE_ENABLED(){
+            return this.boundController ? '1' : settings.MYOS_PROMOTION_SCHEDULE_ENABLED
+        },
         get DB(){
             if(!sqlite)sqlite=openStore(file)
             return adapter ??= adapt(sqlite)
         }
     }
     return {
-        matches:path=>path.startsWith(page)||path===api||path===api+'/sync'||path===api+'/collector',
+        matches:path=>path.startsWith(page)||path===api||path===api+'/sync'||path===api+'/collector'||path===api+'/controller',
         close:()=>sqlite?.close(),
         async handle(request,owner,secure,allowWrite,accountSession=false) {
             const url=new URL(request.url), path=url.pathname
@@ -47,9 +51,9 @@ export function promotionModule(file,base,settings) {
                 return syncOperations(request,env,businessDay())
             }
             if(!owner || request.headers.has('authorization'))return denied()
-            if(path===api+'/collector'){
+            if(path===api+'/collector'||path===api+'/controller'){
                 if(!accountSession || (request.method!=='GET' && !allowWrite)) return denied()
-                return collectorBinding(request,env)
+                return collectorBinding(request,env,path===api+'/controller',businessDay())
             }
             if(path===api){
                 if(request.method!=='GET' && !allowWrite)return denied()
