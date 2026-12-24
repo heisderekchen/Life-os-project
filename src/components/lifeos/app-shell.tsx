@@ -320,7 +320,7 @@ export function AppShell() {
   }
 
   return (
-    <div className="lifeos-workspace bg-background">
+    <div className="lifeos-workspace bg-background" data-mobile-layout={isMobile ? "true" : "false"}>
       {saveError && <div role="alert" className="fixed bottom-3 right-3 z-[100] rounded-md border border-border bg-card px-3 py-2 text-xs shadow-md">
         Cloud preferences have not synced. <button className="ml-2 underline" onClick={() => retrySave.current?.()}>Retry</button>
       </div>}
@@ -332,7 +332,7 @@ export function AppShell() {
         {!focusMode && !isMobile && <Sidebar />}
 
         <div className="lifeos-column">
-          {!focusMode && <Header />}
+          {!focusMode && <Header isMobile={isMobile} />}
           {focusMode && <FocusModeOverlay />}
           <main className="lifeos-main relative">
             {isMobile && mobileSidebarOpen ? (
@@ -378,7 +378,7 @@ export function MobilePrimaryNav({ activeModule, onNavigate }: {
     { id: 'myos' as ModuleId, label: t('nav.myos'), icon: UserRound },
   ]
   return (
-    <nav aria-label={uiText('Primary navigation')} className="grid min-h-14 shrink-0 grid-cols-4 gap-1 border-t border-border bg-background/95 px-2 pt-1 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden">
+    <nav aria-label={uiText('Primary navigation')} className="lifeos-mobile-nav grid min-h-14 shrink-0 grid-cols-4 gap-1 border-t border-border bg-background/95 px-2 pt-1 pb-[env(safe-area-inset-bottom)] backdrop-blur">
       {primary.map(({ id, label, icon: Icon }) => (
         <button key={id} type="button" aria-current={currentModule === id ? 'page' : undefined} aria-pressed={currentModule === id} onClick={() => onNavigate(id)} className={currentModule === id ? 'flex min-h-11 flex-col items-center justify-center gap-0.5 rounded-md bg-accent text-foreground' : 'flex min-h-11 flex-col items-center justify-center gap-0.5 rounded-md text-muted-foreground'} style={currentModule === id ? { color: 'var(--accent-primary)', backgroundColor: 'color-mix(in srgb, var(--accent-primary) 12%, transparent)' } : undefined}>
           <Icon className="h-[18px] w-[18px]" />

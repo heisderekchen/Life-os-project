@@ -18,6 +18,14 @@ describe('isMobileViewport', () => {
     })).toBe(true)
   })
 
+  it.each([[844, 390], [768, 700], [920, 820], [1280, 820]])('keeps compact touch navigation after folding or rotating (%i x short edge %i)', (innerWidth, screenWidth) => {
+    expect(isMobileViewport({ innerWidth, screenWidth, hasCoarsePointer: true })).toBe(true)
+  })
+
+  it('keeps a desktop mouse layout at unfolded widths', () => {
+    expect(isMobileViewport({ innerWidth: 920, screenWidth: 820, hasCoarsePointer: false })).toBe(false)
+  })
+
   it('does not switch a zoomed touch laptop to the mobile layout', () => {
     expect(isMobileViewport({
       innerWidth: 980,
@@ -26,10 +34,10 @@ describe('isMobileViewport', () => {
     })).toBe(false)
   })
 
-  it('keeps a tablet-sized touch display on the desktop layout', () => {
+  it('keeps a large tablet-sized touch display on the desktop layout', () => {
     expect(isMobileViewport({
       innerWidth: 980,
-      screenWidth: 820,
+      screenWidth: 1024,
       hasCoarsePointer: true,
     })).toBe(false)
   })

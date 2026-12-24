@@ -1893,3 +1893,13 @@ button[aria-label="中文 / English"] {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }
+
+/* The shell owns the mobile/desktop choice; do not hide mobile navigation
+ * using a second width breakpoint on unfolded phones or desktop-site mode. */
+.lifeos-workspace[data-mobile-layout="true"] {
+  padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+}
+@media (orientation: landscape) and (max-height: 500px) {
+  .lifeos-mobile-nav { min-height: 44px; padding-top: 0; }
+  .lifeos-mobile-nav button { flex-direction: row; gap: 0.5rem; }
+}
