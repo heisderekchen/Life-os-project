@@ -361,3 +361,31 @@ test('safety stop precheck can recover after midnight with no new draft',async t
     const again=await poll();
     assert.equal(again?.target,'已暂停');assert.notEqual(again.id,stop.id);
 });
+
+test('pause retry is sequential, limited to three total and never valid after final receipt',async t=>{
+    const {save,clock,observe,poll,control,receipt}=await setup(t);
+    await save();clock('11:00:00');await observe(100,'推广中');
+    const job=await poll();
+    assert.equal(job.pauseAttempt,1);
+    const check=attempt=>control('check',{id:job.id,channel:job.channel,target:'已暂停',attempt});
+    assert.equal((await check(3)).status,409);
+    const second=await check(2);
+    assert.equal(second.status,200);assert.equal(second.body.deadline,job.expiresAt);
+    assert.equal((await check(2)).status,409);
+    assert.equal((await check(3)).status,200);
+    assert.equal((await check(4)).status,409);
+    await receipt(job);
+    assert.equal((await check(3)).status,409);
+});
+test('stale pause stays rejected across a new slot, revision change or wrong plan',async t=>{
+    const {save,clock,observe,poll,control}=await setup(t);
+    const {version}=(await save()).body;
+    clock('10:14:20');await observe(100,'推广中');
+    const job=await poll();
+    const check=channel=>control('check',{id:job.id,channel,target:'已暂停',attempt:2});
+    assert.equal((await check('standard')).status,409);
+    clock('10:14:50');assert.equal((await check('fast')).status,409);
+    clock('10:15:01');assert.equal((await check('fast')).status,409);
+    clock('10:14:30');await save(version);
+    assert.equal((await check('fast')).status,409);
+});
