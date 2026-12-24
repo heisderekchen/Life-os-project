@@ -1,0 +1,81 @@
+CREATE TABLE IF NOT EXISTS daily_operations_source (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    captured_at INTEGER NOT NULL,
+    payload TEXT NOT NULL CHECK (json_valid(payload))
+);
+CREATE TABLE IF NOT EXISTS daily_operations_drafts (
+    business_date TEXT PRIMARY KEY NOT NULL,
+    revision TEXT NOT NULL,
+    plan TEXT NOT NULL CHECK (json_valid(plan)),
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- One shared, expiring request. Only the authenticated collector may claim it.
+CREATE TABLE IF NOT EXISTS promotion_verification (
+    id INTEGER PRIMARY KEY CHECK (id=1),
+    business_date TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    requested_ms INTEGER NOT NULL,
+    trigger_kind TEXT NOT NULL CHECK (trigger_kind IN ('manual','scheduled')),
+    last_poll_ms INTEGER,
+    state TEXT NOT NULL CHECK (state IN ('queued','running','failed','verified'))
+);
+
+CREATE TABLE IF NOT EXISTS promotion_control_agent (
+    id INTEGER PRIMARY KEY CHECK (id=1),
+    seen_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS promotion_commands (
+    request_id TEXT PRIMARY KEY,
+    business_date TEXT NOT NULL,
+    channel TEXT NOT NULL CHECK(channel IN ('fast','standard')),
+    target TEXT NOT NULL CHECK(target IN ('推广中','已暂停')),
+    captured_ms INTEGER NOT NULL,
+    actor TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    requested_ms INTEGER NOT NULL,
+    claimed_ms INTEGER,
+    completed_ms INTEGER,
+    state TEXT NOT NULL CHECK(state IN ('queued','running','verified','failed','unknown')),
+    UNIQUE(business_date,channel,captured_ms)
+);
+CREATE INDEX IF NOT EXISTS idx_promotion_commands_day ON promotion_commands(business_date,requested_ms DESC);
+
+CREATE TABLE IF NOT EXISTS promotion_schedule_agent (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    seen_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS promotion_schedule_runs (
+    business_date TEXT NOT NULL,
+    channel TEXT NOT NULL CHECK(channel IN ('fast','standard')),
+    start_ms INTEGER NOT NULL,
+    end_ms INTEGER NOT NULL,
+    initial_fen INTEGER NOT NULL CHECK(initial_fen>=0),
+    request_id TEXT NOT NULL UNIQUE,
+    PRIMARY KEY(business_date,channel,start_ms)
+);
+
+-- One execution audit per command. A later observation never changes the original receipt.
+CREATE TABLE IF NOT EXISTS promotion_execution (
+    request_id TEXT PRIMARY KEY NOT NULL,
+    attempt INTEGER NOT NULL DEFAULT 1 CHECK(attempt BETWEEN 1 AND 3),
+    platform_fen INTEGER,
+    outcome TEXT,
+    reason TEXT,
+    received_ms INTEGER,
+    resolved_ms INTEGER
+);
+CREATE TABLE IF NOT EXISTS promotion_device (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    pulse_ms INTEGER NOT NULL,
+    page_state TEXT NOT NULL,
+    fast_locked INTEGER NOT NULL,
+    standard_locked INTEGER NOT NULL,
+    pending INTEGER NOT NULL
+);
+
+-- Both channel lookups must be able to stop at the first matching command.
+CREATE INDEX IF NOT EXISTS idx_promotion_channel_latest
+    ON promotion_commands(channel,business_date DESC,requested_ms DESC);
+
+-- A collector receipt needs counts and the newest observation, never a day's details.

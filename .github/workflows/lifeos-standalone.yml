@@ -23,7 +23,8 @@ concurrency:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    # Playwright 1.60 has no system dependency list for Ubuntu 26.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
       NEXT_TELEMETRY_DISABLED: 1
@@ -93,6 +94,7 @@ jobs:
       - run: node deploy/standalone/scripts/test-task-notes.mjs
       - run: node deploy/standalone/scripts/test-platform-migration.mjs
       - run: node deploy/standalone/scripts/test-happyspa-bench.mjs
+      - run: node --test deploy/standalone/promotion/tests/*.test.mjs
       - run: node deploy/standalone/scripts/test-http.mjs
       - run: node deploy/standalone/scripts/test-platform-http.mjs
       - run: node deploy/standalone/scripts/test-owner-password-setup.mjs
