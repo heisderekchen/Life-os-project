@@ -505,7 +505,7 @@ async function handleHttpRequest(req, res) {
 
   if (promotions.matches(pathname)) {
     const response = await promotions.handle(await toWebRequest(req, requestUrl), moduleAuth,
-      forwardedSecure(req), mutationRequestAllowed(req))
+      forwardedSecure(req), mutationRequestAllowed(req), principal?.type === 'account')
     return sendWebResponse(res, response, { 'cache-control': 'no-store' })
   }
 

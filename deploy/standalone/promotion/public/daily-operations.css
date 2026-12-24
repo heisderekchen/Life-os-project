@@ -826,3 +826,10 @@ h2 {font-size:25px;letter-spacing:-.02em}
         [data-values=standard] { z-index:1; background:#ecf6f5 }
     }
 }
+
+#collectorDialog {width:min(420px,92vw);border:0;border-radius:14px;padding:24px;color:var(--text-primary)}
+#collectorDialog::backdrop {background:#10283861}
+#collectorDialog form {display:grid;gap:16px}
+#collectorDialog p {color:#435a6b;line-height:1.6}
+#collectorDialog input {display:block;width:100%;padding:10px;margin-top:6px;border:1px solid #7793a1;border-radius:6px;font:14px monospace}
+#collectorDialog .admin-page-actions {justify-content:flex-end}

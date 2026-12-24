@@ -22,12 +22,26 @@
                     <button type="button" class="btn-secondary" id="refreshOperations">
                         <span id="refreshOperationsLabel" role="status">刷新</span>
                     </button>
+                    <button type="button" class="btn-secondary" id="collectorSettings">采集机</button>
                     <button type="button" class="btn-secondary" id="backToWorkbench"><span>返回工作台</span></button>
                 </div>
             </div>
             <div class="admin-page-body">
                 <div id="operationsStatus" role="status"></div>
                 <div id="promotionOverview" hidden></div>
+                <dialog id="collectorDialog" aria-labelledby="collectorTitle">
+                    <form>
+                        <h3 id="collectorTitle">推广采集机</h3>
+                        <p role="status"></p>
+                        <label hidden>设备指纹
+                            <input autocomplete="off" required pattern="sha256:[0-9a-f]{64}" maxlength="71" placeholder="sha256:…" spellcheck="false">
+                        </label>
+                        <div class="admin-page-actions">
+                            <button type="button" class="btn-secondary">取消</button>
+                            <button type="submit" class="btn-primary" hidden>绑定采集机</button>
+                        </div>
+                    </form>
+                </dialog>
                 <dialog id="promotionConfirm" aria-labelledby="promotionConfirmTitle" aria-describedby="promotionConfirmNote">
                     <h3 id="promotionConfirmTitle"></h3>
                     <p id="promotionConfirmNote"></p>

@@ -1,3 +1,4 @@
+import { matchesCollector } from './collector.mjs';
 import { resolveStops } from './promotion-execution.mjs';
 import { monitorInterval,leaseMs as LEASE_MS } from './promotion-schedule.mjs';
 import { timingSafeEqual } from 'node:crypto';
@@ -173,7 +174,7 @@ async function collectorTask(db, today, action, id) {
     return json({error:'无效操作'},400);
 }
 
-// Only the Mac collector can replace the projection. Console tokens cannot mark steps.
+// Only the dedicated collector can replace the projection. Console tokens cannot mark steps.
 export async function syncOperations(request, env, today) {
     if (request.method !== 'POST') return json({error:'Method not allowed'},405);
     const task = new URL(request.url).searchParams.get('task');
@@ -183,8 +184,10 @@ export async function syncOperations(request, env, today) {
     const bytes = new TextEncoder();
     const expected = bytes.encode('Bearer ' + secret);
     const supplied = bytes.encode(auth);
-    if (!secret || secret.length < 32 || expected.length !== supplied.length ||
-        !timingSafeEqual(expected, supplied)) return json({error:'Forbidden'},403);
+    const configured = secret && secret.length >= 32 && expected.length === supplied.length &&
+        timingSafeEqual(expected, supplied);
+    if (!configured && (control || !env.reservedKeys || !matchesCollector(env,auth)))
+        return json({error:'Forbidden'},403);
     if (control) {
         const receipt=await runControl(request,env,today,task);
         if (task==='control-result' && receipt.ok) {
