@@ -78,4 +78,8 @@ CREATE TABLE IF NOT EXISTS promotion_device (
 CREATE INDEX IF NOT EXISTS idx_promotion_channel_latest
     ON promotion_commands(channel,business_date DESC,requested_ms DESC);
 
--- A collector receipt needs counts and the newest observation, never a day's details.
+CREATE TABLE IF NOT EXISTS promotion_collector_binding (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    fingerprint TEXT NOT NULL CHECK(length(fingerprint)=64 AND fingerprint NOT GLOB '*[^a-f0-9]*'),
+    revision TEXT NOT NULL
+);

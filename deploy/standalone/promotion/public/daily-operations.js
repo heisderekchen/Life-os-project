@@ -27,6 +27,68 @@ document.getElementById('backToWorkbench').onclick = () => {
     else location.assign('../');
 };
 const clockAt = t => t==null ? '—' : new Date(t+28800000).toISOString().slice(11,19);
+function setupCollector() {
+    const modal = document.getElementById('collectorDialog');
+    const form = modal.querySelector('form');
+    const fingerprint = form.querySelector('input');
+    const hint = form.querySelector('p');
+    const submit = form.querySelector('[type=submit]');
+    const cancel = form.querySelector('[type=button]');
+    const endpoint = '../api/promotion/collector';
+    let state, busy = false;
+    function display(data) {
+        state = data;
+        const bound = data.mode === 'bound';
+        const managed = data.mode === 'managed';
+        hint.textContent = managed ? '采集凭据由服务器管理。' : bound ?
+            '已绑定，指纹末尾为 ' + data.suffix + '。解除后将停止接收这台设备的推广上报。' :
+            '仅允许上传推广数据和领取核验任务。请粘贴采集机生成的 SHA-256 指纹，切勿输入密钥。';
+        fingerprint.closest('label').hidden = fingerprint.disabled = bound || managed;
+        submit.hidden = managed;
+        submit.textContent = bound ? '解除绑定' : '绑定采集机';
+        cancel.textContent = managed ? '关闭' : '取消';
+    }
+    async function request(options) {
+        busy = true;
+        submit.disabled = cancel.disabled = true;
+        try {
+            const data = await apiRequest(endpoint,{...options,signal:AbortSignal.timeout(10000)});
+            display(data);
+            if (options.method === 'POST') {
+                modal.close();
+                showToast(data.mode === 'bound' ? '已绑定，等待采集机上报' : '已解除绑定');
+            }
+        } catch (error) {
+            hint.textContent = error.status === 403 ? '请用工作台所有者账号登录后操作。' :
+                error.status ? error.message : '未能确认绑定状态，请重新打开核对。';
+            if (error.status !== 400) { state = null; submit.hidden = true; }
+        } finally {
+            busy = false;
+            submit.disabled = cancel.disabled = false;
+        }
+    }
+    document.getElementById('collectorSettings').onclick = () => {
+        if (busy) return;
+        state = null;
+        fingerprint.value = '';
+        fingerprint.closest('label').hidden = submit.hidden = true;
+        hint.textContent = '正在核对绑定状态…';
+        modal.showModal();
+        request({});
+    };
+    cancel.onclick = () => modal.close();
+    modal.oncancel = event => { if(busy) event.preventDefault(); };
+    form.onsubmit = event => {
+        event.preventDefault();
+        if (busy || !state || state.mode === 'managed') return;
+        if (state.mode === 'bound' && !confirm('确认解除当前推广采集机绑定？')) return;
+        const body = state.mode === 'bound' ? {action:'revoke', revision:state.revision} :
+            {action:'bind',fingerprint:fingerprint.value.trim()};
+        request({method:'POST',body:JSON.stringify(body)});
+    };
+}
+setupCollector();
+
 const specs = {
   "fast": {
     "title": "极速推",

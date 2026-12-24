@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
 import { readFileSync } from 'node:fs'
+import { collectorBinding } from './src/collector.mjs'
 import { adapt } from './src/adapter.mjs'
 import { dailyOperations, syncOperations } from './src/daily-operations.mjs'
 import { json } from './src/app/response.mjs'
@@ -22,6 +23,9 @@ export function promotionModule(file,base,settings) {
     const distinct = token => token && ![settings.HAPPYSPA_BENCH_OUTBOX_TOKEN,settings.AUTH_SECRET,
         settings.PERSONAL_WORKBENCH_ENTRY_KEY].includes(token) ? token : undefined
     const env={
+        fixedCollector:Boolean(settings.MYOS_PROMOTION_SYNC_TOKEN),
+        reservedKeys:[settings.AUTH_SECRET, settings.PERSONAL_WORKBENCH_ENTRY_KEY,
+            settings.HAPPYSPA_BENCH_OUTBOX_TOKEN, settings.MYOS_PROMOTION_CONTROL_TOKEN].filter(Boolean),
         DAILY_OPERATIONS_SYNC_TOKEN:distinct(settings.MYOS_PROMOTION_SYNC_TOKEN),
         PROMOTION_CONTROL_TOKEN:distinct(settings.MYOS_PROMOTION_CONTROL_TOKEN),
         PROMOTION_SCHEDULE_ENABLED:settings.MYOS_PROMOTION_SCHEDULE_ENABLED,
@@ -31,9 +35,9 @@ export function promotionModule(file,base,settings) {
         }
     }
     return {
-        matches:path=>path.startsWith(page)||path===api||path===api+'/sync',
+        matches:path=>path.startsWith(page)||path===api||path===api+'/sync'||path===api+'/collector',
         close:()=>sqlite?.close(),
-        async handle(request,owner,secure,allowWrite) {
+        async handle(request,owner,secure,allowWrite,accountSession=false) {
             const url=new URL(request.url), path=url.pathname
             if(!secure)return denied()
             if(path===api+'/sync'){
@@ -43,6 +47,10 @@ export function promotionModule(file,base,settings) {
                 return syncOperations(request,env,businessDay())
             }
             if(!owner || request.headers.has('authorization'))return denied()
+            if(path===api+'/collector'){
+                if(!accountSession || (request.method!=='GET' && !allowWrite)) return denied()
+                return collectorBinding(request,env)
+            }
             if(path===api){
                 if(request.method!=='GET' && !allowWrite)return denied()
                 return dailyOperations(request,env,url,businessDay(),owner.username)
