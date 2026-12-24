@@ -121,3 +121,78 @@ test('unified workspace keeps filters, task rows and graph selection usable acro
   await expect(workspace).not.toHaveAttribute('data-focus-mode', 'true')
   await expect(split).toHaveAttribute('aria-valuenow', '60')
 })
+
+// Foldable cover/inner displays and desktop-site mode must never lose both
+// the desktop sidebar and the mobile primary navigation.
+for (const scenario of [
+  { name: 'cover-portrait', width: 360, height: 780, screen: { width: 360, height: 780 } },
+  { name: 'cover-landscape', width: 780, height: 360, screen: { width: 780, height: 360 } },
+  { name: 'unfolded-portrait', width: 820, height: 940, screen: { width: 820, height: 940 } },
+  { name: 'unfolded-landscape', width: 940, height: 820, screen: { width: 940, height: 820 } },
+  { name: 'desktop-site', width: 1280, height: 900, screen: { width: 820, height: 940 } },
+]) {
+  test(`Fold 8 ${scenario.name} keeps Happy Spa reachable`, async ({ browser, baseURL }, testInfo) => {
+    const context = await browser.newContext({
+      baseURL, viewport: { width: scenario.width, height: scenario.height },
+      screen: scenario.screen, hasTouch: true, isMobile: true,
+    })
+    try {
+      const page = await context.newPage()
+      const preferences = { setupComplete: true, language: 'zh', enabledModules: ['dashboard', 'projects'], animationsEnabled: false }
+      await page.addInitScript(preferences => {
+        localStorage.setItem('lifeos-app-store', JSON.stringify({ state: { ...preferences, welcomeSeen: true, activeModule: 'dashboard' }, version: 0 }))
+      }, preferences)
+      await page.route('**/api/**', async route => {
+        const path = new URL(route.request().url()).pathname
+        // No production reads or writes: all API responses are fixtures.
+        if (path.endsWith('/api/happyspa-bench/snapshot')) return route.fulfill({ status: 503, json: { error: 'fixture unavailable' } })
+        const json = path.endsWith('/api/app-state') ? { initialized: true, appInitialized: true, preferencesVersion: true, hasLifeOsData: true, setupComplete: true, revision: 'fold-fixture', preferences }
+          : path.endsWith('/api/platform/session') ? { principal: { role: 'user' } }
+          : path.endsWith('/api/platform/workspaces') ? { workspaces: [] }
+          : path.endsWith('/api/recurring-tasks') ? { series: [], activeCount: 0, schedulerEnabled: false }
+          : path.endsWith('/api/events') ? { events: [] }
+          : /\/(profile|dashboard)$/.test(path) ? {}
+          : []
+        return route.fulfill({ json })
+      })
+      await page.goto(`${process.env.NEXT_PUBLIC_LIFEOS_BASE_PATH || ''}/`)
+      const nav = page.getByRole('navigation', { name: '主导航' })
+      await expect(nav).toBeVisible()
+      await expect(nav.getByRole('button')).toHaveCount(4)
+      const apps = page.getByRole('button', { name: '应用与渠道', exact: true })
+      await expect(apps).toBeVisible()
+      await expect(page.getByRole('button', { name: '切换业务工作台' })).toBeVisible()
+      await expect(page.getByRole('button', { name: '乐轻松工作台', exact: true })).toBeVisible()
+      await expect.poll(async () => page.evaluate(() => ({
+        fits: document.documentElement.scrollWidth <= innerWidth,
+        usable: (() => {
+          const main = document.querySelector('.lifeos-main')!.getBoundingClientRect()
+          const nav = document.querySelector('.lifeos-mobile-nav')!.getBoundingClientRect()
+          return main.height >= 100 && main.bottom <= nav.top + 1 && nav.bottom <= innerHeight + 1
+        })(),
+      }))).toEqual({ fits: true, usable: true })
+      await page.screenshot({ path: testInfo.outputPath('overview.png') })
+      await apps.click()
+      const bench = page.getByRole('button', { name: /HappyspaBench/ })
+      await expect(bench).toBeVisible()
+      await page.screenshot({ path: testInfo.outputPath('apps.png') })
+      await bench.click()
+      const promotion = page.getByRole('link', { name: '推广通', exact: true })
+      await expect(promotion).toBeVisible()
+      await expect(promotion).toHaveAttribute('href', '/workbench/promotion/')
+      // Rotation without reload must keep the selected module and navigation.
+      // Playwright resets the emulated screen along with the viewport; rotate
+      // to the physical display size rather than the desktop-site layout width.
+      await page.setViewportSize({ width: scenario.screen.height, height: scenario.screen.width })
+      await expect(nav).toBeVisible()
+      await expect(promotion).toBeVisible()
+      await nav.getByRole('button', { name: '我的', exact: true }).click()
+      await page.getByRole('button', { name: '乐轻松工作台', exact: true }).click()
+      await expect(promotion).toBeVisible()
+      await expect(promotion).toBeInViewport()
+      await page.screenshot({ path: testInfo.outputPath('bench.png'), animations: 'disabled' })
+    } finally {
+      await context.close()
+    }
+  })
+}

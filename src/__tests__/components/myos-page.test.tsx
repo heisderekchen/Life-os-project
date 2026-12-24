@@ -14,6 +14,12 @@ afterEach(() => {
 })
 
 describe('MyOsPage', () => {
+  it('exposes Happy Spa workbench from the mobile myOS module grid', () => {
+    render(<MyOsPage />)
+    fireEvent.click(screen.getByRole('button', { name: '乐轻松工作台' }))
+    expect(setActiveModule).toHaveBeenCalledWith('happyspa-bench')
+  })
+
   it('exposes fitness from the mobile myOS module grid', () => {
     render(<MyOsPage />)
 

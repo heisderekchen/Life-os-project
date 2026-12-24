@@ -1,6 +1,6 @@
 'use client'
 
-import { BookOpen, CalendarDays, Dumbbell, FolderKanban, GraduationCap, Settings, StickyNote, Target, Timer, Wallet } from 'lucide-react'
+import { Activity, BookOpen, CalendarDays, Dumbbell, FolderKanban, GraduationCap, Settings, StickyNote, Target, Timer, Wallet } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { useProfile } from '@/lib/api/hooks'
@@ -8,6 +8,7 @@ import { useAppStore, type ModuleId } from '@/stores/app-store'
 import { GrantedWorkspaceList } from './workspace-switcher'
 
 const modules: { id: ModuleId; label: string; icon: typeof FolderKanban }[] = [
+  { id: 'happyspa-bench', label: '乐轻松工作台', icon: Activity },
   { id: 'projects', label: '项目', icon: FolderKanban },
   { id: 'notes', label: '笔记', icon: StickyNote },
   { id: 'calendar', label: '日历', icon: CalendarDays },

@@ -226,14 +226,17 @@ export function MyOsOverview() {
   }
 
   return (
-    <div className="mx-auto w-full max-w-[1500px] space-y-2 px-3 pb-4 pt-2 sm:space-y-3 sm:px-4 sm:py-3 lg:px-6">
+    <div className="@container mx-auto w-full max-w-[1500px] space-y-2 px-3 pb-4 pt-2 sm:space-y-3 sm:px-4 sm:py-3 lg:px-6">
       <div className="flex flex-wrap items-end justify-between gap-2 sm:gap-3">
         <div>
           <div className="flex items-center gap-2"><p className="text-[11px] font-medium uppercase tracking-[0.12em] text-primary">myOS · Work & Life, in one</p>{demoData ? <span className="rounded-sm border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">测试数据</span> : null}</div>
           <h1 className="mt-1 text-xl font-semibold tracking-tight sm:text-2xl">{greeting}{greetingName ? `，${greetingName}` : ''}</h1>
           <p className="mt-0.5 text-sm text-muted-foreground">今天要紧的事，都在这里。</p>
         </div>
-        <p className="rounded-full border bg-card px-3 py-1.5 text-xs text-muted-foreground">{todayLabel}</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" className="min-h-11 gap-2 px-3 text-xs" onClick={() => setActiveModule('happyspa-bench')}><Activity className="h-4 w-4 text-primary" />乐轻松工作台<ArrowRight className="h-3.5 w-3.5" /></Button>
+          <p className="rounded-full border bg-card px-3 py-1.5 text-xs text-muted-foreground">{todayLabel}</p>
+        </div>
       </div>
 
       <div className="-mx-3 flex max-w-full gap-2 overflow-x-auto px-3 pb-1 sm:mx-0 sm:flex-wrap sm:px-0 sm:pb-0">
@@ -244,7 +247,7 @@ export function MyOsOverview() {
 
       {tasksQuery.isError || eventsQuery.isError || dashboardQuery.isError ? <Card><CardContent className="p-4 text-sm text-muted-foreground" role="status">部分个人数据暂时无法读取；页面不会用示例数字替代。</CardContent></Card> : null}
 
-      <div className="grid items-start gap-3 xl:grid-cols-[1.02fr_1.15fr_0.98fr]">
+      <div className="grid items-start gap-3 @min-[680px]:grid-cols-2 @min-[1100px]:grid-cols-[1.02fr_1.15fr_0.98fr]">
         <Card className="min-w-0">
           <CardHeader className="flex flex-row items-start justify-between gap-2 space-y-0 p-4 pb-2">
             <div><CardTitle className="flex items-center gap-2 text-base"><Bell className="h-4 w-4 text-primary" />需要我处理</CardTitle><CardDescription className="mt-1">提醒与有截止日期的任务</CardDescription></div>
@@ -291,7 +294,7 @@ export function MyOsOverview() {
           </CardContent>
         </Card>
 
-        <Card className="min-w-0">
+        <Card className="min-w-0 @min-[680px]:col-span-2 @min-[1100px]:col-span-1">
           <CardHeader className="p-4 pb-2"><CardTitle className="flex items-center gap-2 text-base"><Activity className="h-4 w-4 text-amber-600" />关注指标</CardTitle><CardDescription className="mt-1">{metricsDescription}</CardDescription></CardHeader>
           <CardContent className="space-y-2 p-4 pt-1">
             {metrics.length ? <div className="-mx-4 flex max-w-full gap-2 overflow-x-auto px-4 pb-1 sm:mx-0 sm:grid sm:grid-cols-2 sm:px-0 sm:pb-0 xl:grid-cols-1">{metrics.map(metric => <div key={metric.label} className="min-w-[155px] sm:min-w-0"><Metric {...metric} /></div>)}</div>

@@ -18,6 +18,7 @@ import {
   ShieldCheck,
   LogOut,
   Maximize2,
+  LayoutGrid,
 } from 'lucide-react'
 import { useTheme } from 'next-themes'
 import { Button } from '@/components/ui/button'
@@ -45,10 +46,11 @@ import { useProfile } from '@/lib/api/hooks'
 import { showToast } from '@/lib/toast'
 import { WorkspaceSwitcher } from '@/components/lifeos/myos/workspace-switcher'
 
-export function Header() {
-  const { activeModule, setCommandPaletteOpen, setGlobalSearchOpen, setActiveModule, toggleFocusMode, language, setLanguage } = useAppStore()
+export function Header({ isMobile: mobileLayout }: { isMobile?: boolean } = {}) {
+  const { activeModule, setCommandPaletteOpen, setGlobalSearchOpen, setActiveModule, toggleFocusMode, language, setLanguage, mobileSidebarOpen, setMobileSidebarOpen } = useAppStore()
   const { theme, setTheme } = useTheme()
-  const isMobile = useIsMobile()
+  const detectedMobile = useIsMobile()
+  const isMobile = mobileLayout ?? detectedMobile
   const { t } = useTranslation()
   const { data: profile } = useProfile()
   const [isPlatformAdmin, setIsPlatformAdmin] = useState(false)
@@ -136,7 +138,8 @@ export function Header() {
   return (
     <header className="min-h-14 sm:min-h-12 z-30 bg-background/95 border-b border-border flex flex-wrap items-center justify-between px-2 sm:px-4 gap-1.5 sm:gap-4 shrink-0 backdrop-blur supports-[backdrop-filter]:bg-background/85">
       {/* Left — breadcrumb */}
-      <div className="flex items-center gap-1 sm:gap-2 min-w-0">
+      <div className={`flex items-center gap-1 sm:gap-2 min-w-0 ${isMobile ? "flex-1" : ""}`}>
+        {isMobile && <Button variant="ghost" size="icon" className="h-11 w-11 shrink-0" aria-label={t('nav.appsChannels')} aria-expanded={mobileSidebarOpen} onClick={() => setMobileSidebarOpen(!mobileSidebarOpen)}><LayoutGrid className="h-5 w-5" /></Button>}
         <Breadcrumb className="min-w-0">
           <BreadcrumbList className="flex-nowrap whitespace-nowrap overflow-hidden">
             <BreadcrumbItem>
@@ -161,14 +164,14 @@ export function Header() {
                   <ChevronRight className="h-3.5 w-3.5 text-muted-foreground/30" />
                 </BreadcrumbSeparator>
                 <BreadcrumbItem>
-                  <BreadcrumbPage className="text-sm font-medium">
+                  <BreadcrumbPage className="block max-w-[12rem] truncate text-sm font-medium">
                     {moduleLabels[activeModule]}
                   </BreadcrumbPage>
                 </BreadcrumbItem>
               </>
             ) : (
               <BreadcrumbItem>
-                <BreadcrumbPage className="text-sm font-medium">
+                <BreadcrumbPage className="block max-w-[12rem] truncate text-sm font-medium">
                   {t('nav.overview')}
                 </BreadcrumbPage>
               </BreadcrumbItem>
@@ -194,7 +197,7 @@ export function Header() {
       )}
 
       {/* Right */}
-      <div className="flex items-center gap-1 max-[360px]:gap-0">
+      <div className="flex shrink-0 items-center gap-1 max-[360px]:gap-0">
           <Button variant="outline" size="sm" className="h-11 min-w-11 sm:min-w-[88px] shrink-0 px-2 text-xs" aria-label={language === 'zh' ? 'Switch to English' : '切换到中文'} title={language === 'zh' ? '切换到 English' : 'Switch to 中文'} onClick={() => setLanguage(language === 'zh' ? 'en' : 'zh')}><span className="sm:hidden">{language === 'zh' ? '中' : 'EN'}</span><span className="hidden sm:inline">中文 / English</span></Button>
         {isMobile && (
           <Button variant="ghost" size="icon" className="h-11 w-11" aria-label={t('header.searchEverything')} onClick={() => setGlobalSearchOpen(true)}>
@@ -299,7 +302,7 @@ export function Header() {
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
-      {isMobile && <div className="w-full pb-2 sm:hidden"><WorkspaceSwitcher compact /></div>}
+      {isMobile && <div className="w-full pb-2 sm:order-first sm:w-[180px] sm:shrink-0 sm:pb-0"><WorkspaceSwitcher compact /></div>}
     </header>
   )
 }

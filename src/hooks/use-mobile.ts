@@ -1,6 +1,7 @@
 import * as React from "react"
 
 const MOBILE_BREAKPOINT = 768
+const COMPACT_TOUCH_SCREEN = 900
 
 export function isMobileViewport(metrics: {
   innerWidth: number
@@ -9,11 +10,9 @@ export function isMobileViewport(metrics: {
 }) {
   if (metrics.innerWidth < MOBILE_BREAKPOINT) return true
 
-  // iOS Safari's “Request Desktop Website” can keep a desktop-sized layout
-  // viewport even on a phone. Use the physical screen/visual viewport only
-  // when the primary input is touch, so a zoomed desktop window does not turn
-  // into the mobile app layout.
-  return metrics.hasCoarsePointer && metrics.screenWidth < MOBILE_BREAKPOINT
+  // Phones and unfolded foldables can report a desktop-width layout viewport.
+  // The shorter screen edge keeps touch navigation stable across rotation.
+  return metrics.hasCoarsePointer && metrics.screenWidth < COMPACT_TOUCH_SCREEN
 }
 
 export function useIsMobile() {
@@ -26,7 +25,7 @@ export function useIsMobile() {
       setIsMobile(isMobileViewport({
         innerWidth: window.innerWidth,
         screenWidth: Math.min(window.screen.width, window.screen.height),
-        hasCoarsePointer: coarsePointerQuery.matches || navigator.maxTouchPoints > 0,
+        hasCoarsePointer: coarsePointerQuery.matches,
       }))
     }
 
