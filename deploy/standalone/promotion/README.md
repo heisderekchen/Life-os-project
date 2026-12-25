@@ -6,9 +6,9 @@
 
 核销统计点评渠道已完成的普通服务订单。每单计一次，按门店日期和北京时间的服务开始小时归档。核销不代表平台验券时间。某天有已完成的普通服务、但没有点评订单时，核销为零。全天都没有已完成的普通服务或存在无效的点评服务时间时，该天不参与核销统计。访问、下单和核销分别按各自有记录的日期汇总。
 
-在生产 CORE Worker 的加密 Secret 和 myOS 服务端环境中配置同一份独立的 `PROMOTION_REDEMPTIONS_TOKEN`，建议用随机生成的 32 字节转为 64 位十六进制字符串。每套环境单独管理，测试环境不要接入生产数据。不要复用采集、启停、簿记或登录凭据。浏览器和采集机都不需要这个密钥。
+生产 myOS 首次启动时在私有数据目录创建权限为 0600 的 `promotion.db.redemptions-key`，重启沿用同一份随机密钥。通过 HTTPS 从生产站点的 `/workbench/api/promotion/redemptions-key` 核对该密钥的 SHA-256 指纹。将指纹写入 CORE 的生产发布密钥 `PROMOTION_REDEMPTIONS_TOKEN_SHA256`，发布到生产 Worker 后生效。该指纹本身不能用于读取客流。手动管理密钥的实例可通过服务端 `PROMOTION_REDEMPTIONS_TOKEN` 注入独立的 64 位小写十六进制随机字符串，其指纹不公开。不要复用登录、设备、簿记凭据。测试环境不要接入生产数据。
 
-myOS 启动时及此后每 30 分钟从 `https://happyspa.dev/api/reports/promotion-redemptions` 读取最近 90 个已结束自然日的逐小时汇总。通过校验后整批替换 `promotion.db` 中的 `promotion_redemptions` 快照。断网、鉴权失败、空快照或格式异常时保留上次记录，服务日志会提示刷新失败。移除密钥并重启会停止刷新，保留已有快照。
+myOS 启动时及此后每 30 分钟从 `https://happyspa.dev/api/reports/promotion-redemptions` 读取最近 90 个已结束自然日的逐小时汇总。通过校验后整批替换 `promotion.db` 中的 `promotion_redemptions` 快照。断网、鉴权失败、空快照或格式异常时保留上次记录，服务日志会提示刷新失败。失败后一分钟重试。撤销访问时先在 CORE 停用对应的校验摘要。
 
 上线后在「投放配置 → 历史表现 → 每日明细」核对昨天的核销数、同星期的具体时段及覆盖天数。再次同步经营宝数据，确认核销未被覆盖。
 

@@ -1,4 +1,4 @@
-import { startRedemptions } from './src/redemptions.mjs'
+import { redemptionIdentity, startRedemptions } from './src/redemptions.mjs'
 import { DatabaseSync } from 'node:sqlite'
 import { readFileSync } from 'node:fs'
 import { collectorBinding, controllerBound } from './src/collector.mjs'
@@ -39,15 +39,20 @@ export function promotionModule(file,base,settings) {
             return adapter ??= adapt(sqlite)
         }
     }
-    const redemptionKey=settings.PROMOTION_REDEMPTIONS_TOKEN
+    const {key:redemptionKey,fingerprint}=redemptionIdentity(file,settings)
     const stopRedemptions=startRedemptions(env,redemptionKey,businessDay)
     if(redemptionKey)env.reservedKeys.push(redemptionKey)
     return {
-        matches:path=>path.startsWith(page)||path===api||path===api+'/sync'||path===api+'/collector'||path===api+'/controller',
+        matches:path=>path===api+'/redemptions-key'||path.startsWith(page)||path===api||path===api+'/sync'||path===api+'/collector'||path===api+'/controller',
         close:()=>{stopRedemptions();sqlite?.close()},
         async handle(request,owner,secure,allowWrite,accountSession=false) {
             const url=new URL(request.url), path=url.pathname
             if(!secure)return denied()
+            // Only the public fingerprint of a locally generated high-entropy key.
+            // No supplied tokens, data, sync status or writes on this path.
+            if(path===api+'/redemptions-key'){
+                return fingerprint && request.method==='GET' ? json({sha256:fingerprint}) : denied()
+            }
             if(path===api+'/sync'){
                 // A session or outbox token cannot substitute for a collector/control credential.
                 if(request.headers.has('origin') || request.headers.has('cookie') ||

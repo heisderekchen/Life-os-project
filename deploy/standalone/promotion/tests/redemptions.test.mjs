@@ -73,3 +73,33 @@ test('background refresh is credential-scoped, only fetches the fixed feed, stop
     assert.equal(opts.redirect,'error');
     assert.deepEqual((await app.get('/api/daily-operations')).body.plan.hourly.redemptions,feed.redemptions);
 });
+
+import {redemptionIdentity} from '../src/redemptions.mjs';
+import {mkdtempSync,rmSync,statSync,chmodSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createHash} from 'node:crypto';
+import {promotionModule} from '../gateway.mjs';
+
+test('systemd identity persists outside releases, only its fingerprint is public and no credentials can be submitted',async t=>{
+    const dir=mkdtempSync(join(tmpdir(),'redemption-'));
+    t.after(()=>rmSync(dir,{recursive:true,force:true}));
+    const file=join(dir,'promotion.db'), settings={LIFEOS_PUBLIC_ORIGIN:'https://happyspa.studio'};
+    assert.deepEqual(redemptionIdentity(file,{}),{});
+    const id=redemptionIdentity(file,settings);
+    assert.equal(id.fingerprint,createHash('sha256').update(id.key).digest('hex'));
+    assert.equal(statSync(file+'.redemptions-key').mode & 0o777,0o600);
+    assert.deepEqual(redemptionIdentity(file,settings),id);
+    assert.equal(redemptionIdentity(file,{...settings,PROMOTION_REDEMPTIONS_TOKEN:id.key}).fingerprint,undefined);
+    t.mock.method(globalThis,'fetch',async()=>new Promise(()=>{}));
+    const gw=promotionModule(file,'/workbench',settings);
+    t.after(()=>gw.close());
+    const path='/workbench/api/promotion/redemptions-key';
+    const get=(method,https=true)=>gw.handle(new Request('https://fixture.invalid'+path,{method}),null,https,false);
+    assert.ok(gw.matches(path));
+    assert.deepEqual(await (await get('GET')).json(),{sha256:id.fingerprint});
+    assert.equal((await get('GET',false)).status,403);
+    assert.equal((await get('POST')).status,403);
+    chmodSync(file+'.redemptions-key',0o644);
+    assert.deepEqual(redemptionIdentity(file,settings),{});
+});
