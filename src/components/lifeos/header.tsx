@@ -81,7 +81,6 @@ export function Header({ isMobile: mobileLayout }: { isMobile?: boolean } = {}) 
     time: t('nav.timeTracker'),
     settings: t('nav.settings'),
     accounts: t('nav.accounts'),
-    'happyspa-bench': 'HappyspaBench',
   }
 
   const moduleGroups: Record<ModuleId, string> = {
@@ -101,7 +100,6 @@ export function Header({ isMobile: mobileLayout }: { isMobile?: boolean } = {}) 
     time: t('nav.appsChannels'),
     settings: t('groups.settings'),
     accounts: t('groups.settings'),
-    'happyspa-bench': t('nav.appsChannels'),
   }
 
   const userName = profile?.name || ''

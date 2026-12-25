@@ -18,7 +18,6 @@ export type ModuleId =
   | 'time'
   | 'settings'
   | 'accounts'
-  | 'happyspa-bench'
 
 interface AppState {
   // Navigation
@@ -156,11 +155,18 @@ export const useAppStore = create<AppState>()(
       currencyConverterEnabled: process.env.NEXT_PUBLIC_ENABLE_CURRENCY_CONVERTER !== 'false',
       setCurrencyConverterEnabled: (enabled) => set({ currencyConverterEnabled: enabled }),
 
-      enabledModules: ['dashboard', 'reminders', 'tasks', 'myos', 'projects', 'notes', 'habits', 'fitness', 'journal', 'finance', 'goals', 'learning', 'calendar', 'time', 'settings', 'happyspa-bench'],
+      enabledModules: ['dashboard', 'reminders', 'tasks', 'myos', 'projects', 'notes', 'habits', 'fitness', 'journal', 'finance', 'goals', 'learning', 'calendar', 'time', 'settings'],
       setEnabledModules: (modules) => set({ enabledModules: modules }),
     }),
     {
       name: 'lifeos-app-store',
+      merge: (persisted, current) => {
+        const saved = persisted as Partial<AppState> | undefined
+        if (String(saved?.activeModule) === 'happyspa-bench') {
+          return { ...current, ...saved, activeModule: 'dashboard' }
+        }
+        return { ...current, ...saved }
+      },
       partialize: (state) => ({
         activeModule: state.activeModule,
         sidebarCollapsed: state.sidebarCollapsed,

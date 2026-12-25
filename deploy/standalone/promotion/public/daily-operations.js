@@ -411,7 +411,11 @@ function mountProgress(slot,button,edit) {
         panel.querySelector('details').open=true;
         try {await load()} finally {recheck.disabled=false;recheck.textContent='重新检查'}
     };
-    return {draw,tick(){if(new Date().getUTCMinutes()!==lastMinute%60)draw()},remove(){panel.remove()}};
+    return {draw,tick(){if(board && new Date().getUTCMinutes()!==lastMinute%60){
+        const restore=keepBottom();
+        draw();
+        restore();
+    }},remove(){panel.remove()}};
 }
 
 // Compare the saved revision and normalized fields on the next independent GET.
@@ -502,7 +506,7 @@ function mountDraft(slot, refreshBoard) {
   let canSchedule=false;
   function actionLabel(){
     submit.textContent=automatic.checked?'保存并托管':'保存配置';
-    form.querySelector('.mode-hint').textContent=automatic.checked?'按时段启停，本段达预算即请求暂停':
+    form.querySelector('.mode-hint').textContent=automatic.checked?'保存后重新核验，按时段和预算自动启动或暂停':
       canSchedule?'自行启停，超预算不会自动暂停':'自行启停，托管暂未开通';
   }
   manual.onchange=automatic.onchange=()=>{changed();actionLabel()};
@@ -1209,7 +1213,12 @@ function showVerification() {
     const cooldown = Math.max(0,Math.ceil(((task?.retryAt || 0)-Date.now())/1000));
     verifyButton.disabled = !board || sending || inProgress() || cooldown>0;
     verifyLabel.textContent = sending ? '提交中…' : inProgress() ? '核验中…' : '立即核验';
-    verifyCountdown.textContent = !sending && !inProgress() && cooldown ? cooldown+'s' : '';
+    const countdown = !sending && !inProgress() && cooldown ? cooldown+'s' : '';
+    if(verifyCountdown.textContent!==countdown){
+        const restore=keepBottom();
+        verifyCountdown.textContent=countdown;
+        restore();
+    }
 }
 async function verifyPromotion() {
     if (!active || verifyButton.disabled || board?.day!==beijingDay()) return;
@@ -1358,7 +1367,8 @@ function planSwitch(plan,remaining) {
     const job=board.control?.jobs?.find(j=>j.channel===plan.id)??board.control?.job;
     const own=job?.channel===plan.id;
     const checked=Date.parse(board.day+'T'+plan.last+'+08:00');
-    const receipt=own && job.state==='verified' && job.completedAt>checked+999;
+    const receipt=own && job.state==='verified' &&
+        (job.completedAt>board.capturedAt || job.completedAt>checked+999);
     const state=receipt?job.target:plan.metrics?.status;
     const stale=receipt?Date.now()-job.completedAt>=300000:plan.state==='数据陈旧';
     const running=state==='推广中';
@@ -1369,11 +1379,12 @@ function planSwitch(plan,remaining) {
         !running && planReadback?'请重新检查投放配置':!board.control?.online?'启停服务未连接':
         stale || !(Date.now()-checked<300000)?'请先核验计划状态':
         own && (job.completedAt??job.requestedAt)>=board.capturedAt?'请先核验最新状态':
-        !running && !(remaining>0)?'请核对剩余预算':!running && !(plan.platformBudget>plan.metrics.spent)?'请核对经营宝日限额':'';
+        !running && !(remaining>0)?'请核对剩余预算':!running && !(plan.platformBudget>plan.metrics?.spent)?'请核对经营宝日限额':'';
     const lamp=stale?'stale':running?'on':state==='已暂停'?'off':'idle';
-    const managed=!running && scheduled && !controlling();
+    const managed=!running && scheduled && !(own && ['queued','running'].includes(job.state));
     const label=managed?(board.control?.holds?.[plan.id]?'待核对':board.control?.scheduler?'托管中':'待托管'):own && controlling()?(job.state==='queued'?'等待中':'回读中'):action;
     return {
+        state,stale,
         light:`<span class="promo-state" data-light="${lamp}"><i aria-hidden="true"></i>${stale && state?'上次 · ':''}${esc(state || plan.state)}</span>`,
         button:running || state==='已暂停'?`<button type="button" class="promo-switch" data-control="${plan.id}" data-target="${running?'已暂停':'推广中'}"
             aria-label="${label}${plan.title}" title="${reason || action+plan.title}" ${busy || reason?'disabled':''}>
@@ -1451,6 +1462,62 @@ async function submitControl(body) {
         }
     }
 }
+// A confirmed stop explains the last action. The *current* plan only explains
+// whether delivery is eligible now; never invent a cause from today's balance.
+function managedStatus(plan,saved,control) {
+    if(!board.plan?.automatic || !saved || board.control?.holds?.[plan.id])return '';
+    const line=(title,detail,warn=false,amount='')=>'<span class="promo-explanation'+(warn?' needs-check':'')+'"><strong>'+
+        esc(title)+'</strong>'+(amount?'<span>'+esc(amount)+'</span>':'')+'<span>'+esc(detail)+'</span></span>';
+    const job=board.control?.jobs?.find(j=>j.channel===plan.id);
+    const reasons={slot:'本段预算已用完',daily:'已达计划日预算',platform:'已达经营宝日限额',
+        outside:'不在投放时段',manual:'人工暂停',stale:'核验数据过期，保护性暂停',
+        unconfirmed:'花费或限额异常，保护性暂停',boundary:'时段切换，保护性暂停'};
+    const pause=job?.pause;
+    const cause=reasons[pause?.reason];
+    let amount='';
+    if(cause && ['slot','daily','platform'].includes(pause.reason) &&
+       Number.isSafeInteger(pause.used) && Number.isSafeInteger(pause.limit)){
+        amount='暂停时已用 '+yuan(pause.used)+' / '+yuan(pause.limit);
+    }
+    if(job && ['queued','running'].includes(job.state)){
+        const stop=job.target==='已暂停';
+        return line(stop?'正在暂停，等待经营宝确认':'正在启动，等待经营宝确认',
+            stop && cause?cause:'请等待本次操作结果，勿重复操作');
+    }
+    if(planReadback==='offline' || planReadback==='mismatch')
+        return line('配置待确认',planReadback==='offline'?'刷新失败，当前显示上次记录':'当前配置与保存内容不一致，请重新检查',true);
+    if(board.control?.rechecking?.includes(plan.id) || planReadback==='pending'){
+        if(!board.control?.online || !board.control.scheduler)return line('新计划待核对','托管服务离线，请检查采集机',true);
+        if(board.verification?.state==='failed' || board.verification?.state==='timeout')
+            return line('新计划核验未完成','请检查经营宝登录状态并重新核验',true);
+        return line('正在核对新计划','核验经营宝后，按当前时段和剩余额度调整启停');
+    }
+    if(control.state!=='已暂停')return '';
+    const now=Date.now(), clock=clockAt(now).slice(0,5);
+    const slot=saved.windows.find(w=>w.start<=clock && clock<w.end);
+    const next=saved.windows.find(w=>w.start>clock);
+    const run=board.control?.runs?.[plan.id], spent=plan.metrics?.spent;
+    const restarted=plan.metrics?.history?.some(event=>event.on &&
+        Date.parse(board.day+'T'+event.time+'+08:00')>job?.completedAt);
+    const confirmed=job?.target==='已暂停' && job.state==='verified' && job.completedAt && cause && !restarted;
+    const title=confirmed?'上次暂停 '+clockAt(job.completedAt)+' · '+cause:'暂停原因未确认';
+    const explain=(message,warn=false)=>line(title,message,warn,confirmed?amount:'');
+    const nextCheck=next?'下段 '+next.start+'–'+next.end+'，届时重新核验':'今日无后续时段';
+    if(control.stale || !Number.isSafeInteger(spent) || !Number.isSafeInteger(plan.platformBudget))
+        return explain('当前状态待确认，请重新核验',true);
+    if(!board.control?.online || !board.control.scheduler)return explain('托管服务离线，请检查采集机',true);
+    if(!saved.windows.length)return explain('今日未设置投放时段');
+    if(spent>=plan.platformBudget)return explain('经营宝日限额已用完，暂不启动');
+    if(spent>=saved.fen && Number.isSafeInteger(saved.fen))return explain('今日预算已用完，暂不启动');
+    if(!slot)return explain(confirmed && pause.reason==='outside'?nextCheck:'当前不在投放时段 · '+nextCheck);
+    const start=Date.parse(board.day+'T'+slot.start+':00+08:00');
+    if(confirmed && pause.reason==='manual' && job.requestedAt>=start)return explain('本段不再自动启动 · '+nextCheck);
+    if(run?.startMs===start && spent-run.initialFen>=slot.fen)return explain(confirmed && pause.reason==='slot'?nextCheck:'本段额度已用完 · '+nextCheck);
+    if(job?.target==='推广中' && ['failed','unknown'].includes(job.state))
+        return explain('启动未确认，请核对经营宝和启停记录',true);
+    return explain('当前时段 '+slot.start+'–'+slot.end+' 仍暂停，请核对经营宝',true);
+}
+
 function promotionCard(plan,showTime,saved,change) {
     const m=plan.metrics || {};
     const {percent,remaining}=promotionBudget([m]);
@@ -1466,6 +1533,7 @@ function promotionCard(plan,showTime,saved,change) {
         <button type="button" data-channel-view="${plan.id}" aria-pressed="${plan.id===channel}" aria-controls="operationsDetail">
         <span class="promo-head"><strong>${plan.title}</strong>${control.light}</span>
         ${hold?`<span class="pause-result">${hold==='active'?'暂停未生效':'暂停待确认'} · 请核对经营宝</span>`:''}
+        ${managedStatus(plan,saved,control)}
         ${showTime?'<small>'+(plan.last==='暂无'?'尚未核验':esc(plan.last)+' 核验')+'</small>':''}
         <span class="promo-use">
             <span class="promo-ring" style="--use:${Math.min(100,percent||0)}%"><b>${usage}</b><small>预算使用</small></span>
@@ -1556,6 +1624,16 @@ function clearContent() {
     draft?.update(null);
 }
 
+// Measure immediately before a background repaint, never before awaiting the network.
+// Keep a reader at the bottom only if they have not scrolled away during the request.
+function keepBottom() {
+    const root=document.scrollingElement;
+    const pinned=root && root.scrollTop>0 && root.scrollHeight-root.clientHeight-root.scrollTop<=3;
+    return () => {
+        if(pinned) root.scrollTop=root.scrollHeight;
+    };
+}
+
 function open(){
     verificationBar.hidden=verifyButton.hidden=overview.hidden=detail.hidden=false;
     draft=mountDraft(el('operationsDraft'),saved=>{
@@ -1577,7 +1655,7 @@ function open(){
         showVerification();
         draft.tick();
         const next=board?.verification?.nextAt;
-        const checking=controlling() || inProgress() || (next && Math.abs(next-Date.now())<30000);
+        const checking=board?.control?.rechecking?.length || controlling() || inProgress() || (next && Math.abs(next-Date.now())<30000);
         if (++tick%(checking?3:30)===0 || (board && board.day!==beijingDay())) resume();
     },1000);
     document.addEventListener('visibilitychange',resume);
@@ -1613,6 +1691,7 @@ async function load(byClick=false) {
         const data = await apiRequest(path,{cache:'no-store',signal:controller.signal});
         if (controller !== request) return;
         if (data.day !== beijingDay()) throw Error();
+        const restore=keepBottom();
         data.fastChange=fastChange(board,data);
         board = data;
         {
@@ -1621,6 +1700,7 @@ async function load(byClick=false) {
             draft.update(data.plan);
             renderPromotion();
         }
+        restore();
         if(byClick){
             const unchanged=previous?.day===data.day &&
                 previous.capturedAt===data.capturedAt && previous.plan?.version===data.plan?.version &&
@@ -1639,6 +1719,7 @@ async function load(byClick=false) {
             status.textContent='登录已失效或无权访问，请返回工作台重新登录。';
             return;
         }
+        const restore=keepBottom();
         if (board?.day!==beijingDay()) clearContent();
         {
             planReadback='offline';
@@ -1649,6 +1730,7 @@ async function load(byClick=false) {
         }
         if(byClick) refreshFeedback('重试');
         status.textContent = board ? '刷新失败，当前显示上次读取的记录。' : '今日运营记录读取失败，请刷新重试。';
+        restore();
     } finally {
         clearTimeout(timeout);
         if (controller === request) {

@@ -96,3 +96,29 @@ BEGIN
     DELETE FROM promotion_control_agent WHERE id=1;
     DELETE FROM promotion_schedule_agent WHERE id=1;
 END;
+
+-- One pending check per plan. A save during a merchant read waits for the next lease.
+CREATE TABLE IF NOT EXISTS promotion_rechecks (
+    business_date TEXT NOT NULL,
+    channel TEXT NOT NULL CHECK(channel IN ('fast','standard')),
+    revision TEXT NOT NULL,
+    saved_ms INTEGER NOT NULL,
+    prior_lease TEXT,
+    PRIMARY KEY (business_date,channel)
+);
+
+-- Keep the decision separate from delivery errors and subsequent draft edits.
+CREATE TABLE IF NOT EXISTS promotion_pause_reasons (
+    request_id TEXT PRIMARY KEY REFERENCES promotion_commands(request_id),
+    reason TEXT NOT NULL,
+    used_fen INTEGER,
+    limit_fen INTEGER,
+    slot_end TEXT
+);
+
+-- On restart the latest balance for the pre-click check can differ from the
+-- original slot baseline used to enforce the budget.
+CREATE TABLE IF NOT EXISTS promotion_restart_readings (
+    request_id TEXT PRIMARY KEY REFERENCES promotion_commands(request_id),
+    spent_fen INTEGER NOT NULL CHECK(spent_fen>=0)
+);

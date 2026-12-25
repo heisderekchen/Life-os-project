@@ -3,7 +3,6 @@
 import { useMemo, useState } from 'react'
 import {
   ArrowRight,
-  Activity,
   BookOpen,
   CalendarDays,
   FolderKanban,
@@ -24,7 +23,9 @@ import { uiText, useInterfaceLanguage } from '@/lib/i18n/interface-copy'
 import { useTranslation } from '@/lib/i18n'
 import { GrantedWorkspaceList } from '@/components/lifeos/myos/workspace-switcher'
 
-type DirectoryModule = { id: ModuleId; label: string; icon: LucideIcon }
+import { promotionEntry, PromotionLink } from './promotion-link'
+
+type DirectoryModule = typeof promotionEntry | { id: ModuleId; label: string; icon: LucideIcon }
 type DirectoryGroup = { title: string; items: DirectoryModule[] }
 
 export function MobileModuleDirectory({ onSelect, onClose, category = 'apps' }: { onSelect: (module: ModuleId) => void; onClose?: () => void; category?: 'overview' | 'apps' | 'workspaces' }) {
@@ -43,15 +44,14 @@ export function MobileModuleDirectory({ onSelect, onClose, category = 'apps' }: 
     const journal: DirectoryModule = { id: 'journal', label: t('nav.journal'), icon: BookOpen }
     const goals: DirectoryModule = { id: 'goals', label: t('nav.goals'), icon: Target }
     const learning: DirectoryModule = { id: 'learning', label: t('nav.learning'), icon: GraduationCap }
-    const happyspa: DirectoryModule = { id: 'happyspa-bench', label: 'HappyspaBench · 乐轻松工作台', icon: Activity }
     const finance: DirectoryModule = { id: 'finance', label: t('nav.finance'), icon: Wallet }
     const groups: DirectoryGroup[] = [
       { title: t('nav.overview'), items: [dashboard] },
-      { title: t('nav.appsChannels'), items: [happyspa, projects, notes, calendar, time, habits, fitness, journal, goals, learning, finance] },
+      { title: t('nav.appsChannels'), items: [promotionEntry, projects, notes, calendar, time, habits, fitness, journal, goals, learning, finance] },
     ]
     return groups.map((group) => ({
       ...group,
-      items: group.items.filter((item) => item.id === 'dashboard' || item.id === 'projects' || item.id === 'fitness' || item.id === 'happyspa-bench' || enabledModules.includes(item.id)),
+      items: group.items.filter((item) => item.id === 'dashboard' || item.id === 'projects' || item.id === 'fitness' || item.id === promotionEntry.id || enabledModules.includes(item.id)),
     })).filter((group) => group.items.length > 0)
   }, [enabledModules, t, language])
 
@@ -85,13 +85,14 @@ export function MobileModuleDirectory({ onSelect, onClose, category = 'apps' }: 
               <span className="ml-auto text-xs text-muted-foreground">{group.items.length} {uiText('tools')}</span>
             </div>
             <div className="grid grid-cols-1 gap-x-5 sm:grid-cols-2">
-              {group.items.map(({ id, label, icon: Icon }) => (
-                <button key={id} type="button" onClick={() => onSelect(id)} className="group flex min-h-14 w-full items-center gap-3 border-b border-border/40 px-1 text-left transition-colors hover:bg-accent/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+              {group.items.map(({ id, label, icon: Icon }) => {
+                const LinkOrButton = id === promotionEntry.id ? PromotionLink : 'button'
+                return <LinkOrButton key={id} type={id === promotionEntry.id ? undefined : 'button'} onClick={id === promotionEntry.id ? undefined : () => onSelect(id)} className="group flex min-h-14 w-full items-center gap-3 border-b border-border/40 px-1 text-left transition-colors hover:bg-accent/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
                   <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-muted/70 text-foreground/80"><Icon className="h-4 w-4" /></span>
                   <span className="min-w-0 flex-1 text-sm font-medium">{label}</span>
                   <ArrowRight className="h-4 w-4 shrink-0 text-muted-foreground/50 transition-transform group-hover:translate-x-0.5 group-hover:text-foreground" />
-                </button>
-              ))}
+                </LinkOrButton>
+              })}
             </div>
           </section>
         ))}

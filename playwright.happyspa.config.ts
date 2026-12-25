@@ -1,8 +1,8 @@
 import { defineConfig, devices } from '@playwright/test'
 
 export default defineConfig({
-  testDir: './e2e', testMatch: 'happyspa-bench.spec.ts', workers: 1, timeout: 60_000, reporter: 'list',
+  testDir: './e2e', testMatch: 'promotion.spec.ts', workers: 1, timeout: 60_000, reporter: 'list',
   use: { baseURL: 'http://localhost:3012', trace: 'retain-on-failure' },
   projects: [{ name: 'desktop', use: { ...devices['Desktop Chrome'] } }, { name: 'mobile-chromium', use: { ...devices['iPhone 13'], browserName: 'chromium' } }],
-  webServer: { command: 'NEXT_TELEMETRY_DISABLED=1 /tmp/bun-v1.3.4/bun-darwin-aarch64/bun run dev -- --port 3012', url: 'http://localhost:3012', reuseExistingServer: false, timeout: 120_000, stdout: 'pipe', stderr: 'pipe' },
+  webServer: { command: 'NEXT_TELEMETRY_DISABLED=1 LIFEOS_BASE_PATH=/workbench NEXT_PUBLIC_LIFEOS_BASE_PATH=/workbench bun run dev --hostname localhost --port 3012', url: 'http://localhost:3012/workbench', reuseExistingServer: false, timeout: 120_000, stdout: 'pipe', stderr: 'pipe' },
 })

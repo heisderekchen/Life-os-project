@@ -47,8 +47,11 @@ export function monitorInterval(day,now,plan,flows,runs,holds={}) {
 // Fetch at most one command per channel, including a lost receipt across midnight.
 export function latestCommands(db,since) {
     return db.prepare(`SELECT c.channel,c.target,c.state,c.actor,c.request_id,c.requested_ms,c.completed_ms,c.business_date,
-            c.revision,e.reason,e.attempt,e.resolved_ms,e.platform_fen
-        FROM promotion_commands c LEFT JOIN promotion_execution e ON e.request_id=c.request_id WHERE c.rowid IN (
+            c.revision,e.reason,e.attempt,e.resolved_ms,e.platform_fen,a.spent_fen,
+            p.reason AS pause_reason,p.used_fen,p.limit_fen,p.slot_end
+        FROM promotion_commands c LEFT JOIN promotion_execution e ON e.request_id=c.request_id
+        LEFT JOIN promotion_restart_readings a ON a.request_id=c.request_id
+        LEFT JOIN promotion_pause_reasons p ON p.request_id=c.request_id WHERE c.rowid IN (
             SELECT (SELECT rowid FROM promotion_commands WHERE business_date>=? AND channel='fast'
                     ORDER BY business_date DESC,requested_ms DESC LIMIT 1)
             UNION ALL
@@ -59,24 +62,30 @@ export function latestCommands(db,since) {
 
 export async function schedulePoll(db,day,now,ttl,device=null) {
     const yesterday=new Date(at(day,'00:00')).toISOString().slice(0,10);
-    const [,saved,source,agent,history,runs]=await db.batch([
+    const [,saved,source,agent,history,runs,checks]=await db.batch([
         db.prepare(`INSERT INTO promotion_schedule_agent VALUES(1,?) ON CONFLICT(id)
             DO UPDATE SET seen_ms=excluded.seen_ms WHERE seen_ms<=?`).bind(now,now-10000),
         db.prepare('SELECT plan,revision FROM daily_operations_drafts WHERE business_date=?').bind(day),
         db.prepare(`SELECT captured_at,json_extract(payload,'$.day') AS day,
-            json_extract(payload,'$.flows') AS flows FROM daily_operations_source WHERE id=1`),
-        db.prepare('SELECT last_poll_ms,state,requested_ms FROM promotion_verification WHERE id=1'),
+            json_extract(payload,'$.verificationId') AS verification_id,json_extract(payload,'$.flows') AS flows FROM daily_operations_source WHERE id=1`),
+        db.prepare('SELECT request_id,last_poll_ms,state,requested_ms FROM promotion_verification WHERE id=1'),
         latestCommands(db,yesterday),
         db.prepare(`SELECT r.* FROM promotion_schedule_runs r
             JOIN daily_operations_drafts d ON r.business_date=d.business_date
             WHERE r.business_date>=? AND json_extract(d.plan,'$.automatic')=1 ORDER BY r.start_ms DESC`)
-            .bind(yesterday)
+            .bind(yesterday),
+        db.prepare(`SELECT q.* FROM promotion_rechecks q JOIN daily_operations_drafts d USING(business_date,revision)
+            WHERE q.business_date=?`).bind(day)
     ]);
     const draft=saved.results[0], plan=JSON.parse(draft?.plan||'null');
     const snapshot=source.results[0];
     const flows=JSON.parse(snapshot?.flows||'[]');
     const collector=agent.results[0];
-    const actions=[];
+    const actions=[], updates=[];
+    const capture=snapshot?.captured_at??0;
+    const finish=channel=>db.prepare(`DELETE FROM promotion_rechecks WHERE business_date=? AND channel=?
+        AND revision=? AND EXISTS (SELECT 1 FROM daily_operations_source WHERE id=1 AND captured_at=?)`)
+        .bind(day,channel,draft.revision,capture);
     const holds={},currentRuns={};
     let followUp=false;
     for(const channel of channels){
@@ -85,20 +94,37 @@ export async function schedulePoll(db,day,now,ttl,device=null) {
         const start=slot && at(day,slot.start);
         const last=history.results.find(r=>r.channel===channel);
         if(last && ['queued','running'].includes(last.state) && now-last.requested_ms<ttl)continue;
-        const run=runs.results.find(r=>r.channel===channel);
+        const check=checks.results.find(r=>r.channel===channel);
+        const run=runs.results.find(r=>r.channel===channel && r.start_ms===start)
+            ?? runs.results.find(r=>r.channel===channel);
         // Manual takeover releases today's runs. A managed run from yesterday
         // still needs its midnight stop until an operator takes control.
-        const owned=run && last?.request_id===run.request_id;
+        const adopted=run?.request_id.startsWith('observed:') &&
+            (!last || last.requested_ms<Number(run.request_id.split(':')[1]));
+        const owned=run && (last?.request_id===run.request_id || adopted);
         const uncertain=stopUnconfirmed(last,now,ttl);
-        if(!config && !owned && !(uncertain && run && last.requested_ms>=run.start_ms))continue;
+        if(!check && !config && !owned && !(uncertain && run && last.requested_ms>=run.start_ms))continue;
         const same=run && start===run.start_ms;
         const flow=snapshot?.day===day && flows.find(f=>f.id===channel);
         const checked=Date.parse(day+'T'+flow?.last+'+08:00');
         const m=flow?.metrics;
         const fresh=now-checked>=-1000 && snapshot.captured_at<=now && now-checked<90000 && now-snapshot.captured_at<90000 &&
-            !['数据陈旧','来源未接入','阻塞'].includes(flow?.state) && [active,paused].includes(m?.status);
+            !['数据陈旧','来源未接入','阻塞'].includes(flow?.state) && [active,paused,'已结束'].includes(m?.status);
         const after=!last || (snapshot?.captured_at>(last.completed_ms??last.requested_ms) &&
             checked+999>=(last.completed_ms??last.requested_ms));
+        // A snapshot from before the save, an in-flight read or a history import
+        // cannot authorize an edit. Existing stale-data safety stops still apply.
+        const rechecked=check && fresh && after && collector?.state==='verified' &&
+            collector.request_id===snapshot.verification_id && collector.request_id!==check.prior_lease &&
+            collector.requested_ms>=check.saved_ms && capture>=check.saved_ms && checked+999>=check.saved_ms;
+        if(fresh && after && m.status==='已结束'){
+            if(rechecked)updates.push(finish(channel));
+            continue;
+        }
+        if(check && !rechecked){
+            followUp=true;
+            if(!owned || fresh)continue;
+        }
         // Only explicit proof that the browser never attempted a click permits
         // a new decision. Keep retries bounded and require a new observation.
         // An uncommitted guard is a pre-click failure only with an explicit failed
@@ -113,7 +139,7 @@ export async function schedulePoll(db,day,now,ttl,device=null) {
             && last.business_date===day && last.revision===(draft?.revision??'new') && last.attempt<3;
         const retry=precheck && fresh && after && now-last.completed_ms>=15000;
         const retryStart=retry && owned && same && last.target===active && m.status===paused &&
-            run.end_ms===at(day,slot.end) && m.spent===run.initial_fen && m.budget===last.platform_fen;
+            run.end_ms===at(day,slot.end) && m.spent===(last.spent_fen??run.initial_fen) && m.budget===last.platform_fen;
         const retryStop=retry && uncertain && last.target===paused && m.status===active;
         if(device?.[channel] || (uncertain && !retryStop && !(fresh && after && m.status===paused))){
             holds[channel]=true;
@@ -123,28 +149,62 @@ export async function schedulePoll(db,day,now,ttl,device=null) {
         if(same)currentRuns[channel]={startMs:start,initialFen:run.initial_fen};
         const spent=m?.spent;
         const known=fresh && Number.isSafeInteger(spent) && spent>=0 && Number.isSafeInteger(m.budget);
-        const limit=known && slot?Math.min(config.fen,m.budget,(same?run.initial_fen:spent)+slot.fen):0;
-        const safe=known && spent<limit && (!same || spent>=run.initial_fen);
-        const due=owned && (!same || now>=run.end_ms || !safe);
+        const running=fresh && m.status===active;
+        const end=slot && at(day,slot.end);
+        const overlap=rechecked && slot && run && start<run.end_ms && end>run.start_ms;
+        // Moving the window or re-opening it must not grant a second allowance.
+        // For an active plan with no start reading, count all known daily spend.
+        const initial=same || overlap ? run.initial_fen : running ? 0 : spent;
+        const limit=known && slot?Math.min(config.fen,m.budget,initial+slot.fen):0;
+        const safe=known && spent<limit && spent>=initial;
         const wasStopped=last?.target===paused && last.requested_ms>=start;
-        // A verified scheduled stop at the shared boundary closes the previous
-        // slot. It must not be mistaken for an operator veto in the next one.
         const adjacent=wasStopped && last.actor==='scheduler' && last.state==='verified' &&
             run?.end_ms===start && last.requested_ms<start+ttl;
-        const running=fresh && m.status===active;
-        // An already-running unmanaged plan has no trustworthy start balance.
-        // Stop it rather than assigning a fresh slot allowance halfway through.
+        const revised=rechecked && slot && last?.actor==='scheduler' && last.revision!==draft.revision &&
+            last.state==='verified' && last.requested_ms<check.saved_ms;
+        const veto=wasStopped && !revised && !adopted;
+        const due=owned && (!slot || !safe || (!rechecked && (!same || now>=run.end_ms)));
         if(retryStop || (due && !(fresh && after && !running)) ||
-           (running && after && config && (!same || !safe || wasStopped))){
+           (running && after && (config || rechecked) && (!slot || (!same && !rechecked) || !safe || veto))){
+            const reason=retryStop && last.pause_reason ? last.pause_reason :
+                !fresh?'stale':!slot?'outside':!known || spent<initial?'unconfirmed':
+                spent>=m.budget?'platform':spent>=config.fen?'daily':spent>=initial+slot.fen?'slot':
+                veto && last.actor!=='scheduler'?'manual':'boundary';
+            const used=reason==='slot'?spent-initial:spent;
+            const cap=reason==='platform'?m?.budget:reason==='daily'?config?.fen:slot?.fen;
             actions.unshift({channel,target:paused,attempt:retryStop?last.attempt+1:1,
+                reason,used:retryStop?last.used_fen:used,cap:retryStop?last.limit_fen:cap,
+                slotEnd:retryStop?last.slot_end:slot?.end,
                 end:retryStop && storageBeforeClick?nextStart:undefined});
-        } else if(!device?.pending && slot && (!same || retryStart) && safe && after && m.status===paused &&
+        } else if(!device?.pending && slot && (!same || retryStart || revised) && safe && after && m.status===paused &&
             collector?.state==='verified' && now-collector.last_poll_ms<90000 && snapshot.captured_at<=now &&
-            (!last || last.requested_ms<start || adjacent || retryStart) && now+20000<at(day,slot.end)){
-            actions.push({channel,target:active,start,attempt:retryStart?last.attempt+1:1,previous:retryStart?last.request_id:null,guard:(adjacent||retryStart)?last.requested_ms+1:start,end:at(day,slot.end),spent,limit,platform:m.budget});
+            (!last || last.requested_ms<start || adjacent || retryStart || revised) && now+20000<end){
+            actions.push({channel,target:active,start,attempt:retryStart?last.attempt+1:1,
+                previous:same?run.request_id:null,guard:(adjacent||retryStart||revised)?last.requested_ms+1:start,
+                end,initial,spent,limit,platform:m.budget});
+        } else if(rechecked && !device?.pending){
+            if(running && safe && slot){
+                // Track a matching active plan without sending a stop/start pair.
+                const trackingId=overlap && owned ? run.request_id : 'observed:'+capture+':'+channel;
+                if(overlap){
+                    updates.push(db.prepare(`UPDATE promotion_schedule_runs SET start_ms=?,end_ms=?,request_id=?
+                        WHERE request_id=? AND EXISTS (SELECT 1 FROM promotion_rechecks
+                        WHERE business_date=? AND channel=? AND revision=?)
+                        AND EXISTS (SELECT 1 FROM daily_operations_source WHERE id=1 AND captured_at=?)`)
+                        .bind(start,end,trackingId,run.request_id,day,channel,draft.revision,capture));
+                } else {
+                    updates.push(db.prepare(`INSERT OR IGNORE INTO promotion_schedule_runs
+                        SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM promotion_rechecks
+                        WHERE business_date=? AND channel=? AND revision=?)
+                        AND EXISTS (SELECT 1 FROM daily_operations_source WHERE id=1 AND captured_at=?)`)
+                        .bind(day,channel,start,end,initial,trackingId,day,channel,draft.revision,capture));
+                }
+            }
+            updates.push(finish(channel));
         }
         if((owned && !after) || uncertain || device?.[channel])followUp=true;
     }
+    if(updates.length)await db.batch(updates);
     if(!actions.length){
         const interval=monitorInterval(day,now,plan,flows,currentRuns,holds) ?? (followUp?45000:null);
         // Never race a valid lease or replay an old task. Back off on failures.
@@ -163,9 +223,8 @@ export async function schedulePoll(db,day,now,ttl,device=null) {
         }
         return null;
     }
-    const {channel,target,start,end,spent,limit,platform,guard,attempt,previous}=actions[0];
+    const {channel,target,start,end,initial,spent,limit,platform,guard,attempt,previous,reason,used,cap,slotEnd}=actions[0];
     const id=crypto.randomUUID(), revision=draft?.revision??'new';
-    const capture=source.results[0]?.captured_at??0;
     // A safety stop may be required even if a start used the last snapshot.
     // Reserve negative capture IDs for those stops (one per observation).
     const claim=db.prepare(`INSERT INTO promotion_commands
@@ -184,8 +243,19 @@ export async function schedulePoll(db,day,now,ttl,device=null) {
     if(target===active)statements.push(db.prepare(`INSERT INTO promotion_schedule_runs
         SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM promotion_commands WHERE request_id=?)
         ON CONFLICT(business_date,channel,start_ms) DO UPDATE SET request_id=excluded.request_id,
-            initial_fen=excluded.initial_fen WHERE promotion_schedule_runs.request_id=?`)
-        .bind(day,channel,start,end,spent,id,id,previous??null));
+            end_ms=excluded.end_ms,initial_fen=excluded.initial_fen WHERE promotion_schedule_runs.request_id=?`)
+        .bind(day,channel,start,end,initial,id,id,previous??null));
+    else statements.push(db.prepare(`INSERT INTO promotion_pause_reasons
+        SELECT request_id,?,?,?,? FROM promotion_commands WHERE request_id=?`)
+        .bind(reason,used??null,cap??null,slotEnd??null,id));
+    if(target===active && initial!==spent){
+        statements.push(db.prepare(`INSERT INTO promotion_restart_readings
+            SELECT request_id,? FROM promotion_commands WHERE request_id=?`).bind(spent,id));
+    }
+    if(checks.results.some(r=>r.channel===channel)){
+        statements.push(db.prepare(`DELETE FROM promotion_rechecks WHERE business_date=? AND channel=? AND revision=?
+            AND EXISTS (SELECT 1 FROM promotion_commands WHERE request_id=?)`).bind(day,channel,revision,id));
+    }
     const [result]=await db.batch(statements);
     if(!result.meta.changes)return null;
     return {id,day,channel,target,scheduled:true,requestedAt:now,...(target===paused?{pauseAttempt:attempt}:{}),

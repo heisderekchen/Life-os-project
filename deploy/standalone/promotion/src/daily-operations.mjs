@@ -147,8 +147,11 @@ async function collectorTask(db, today, action, id) {
                 ON CONFLICT(id) DO UPDATE SET business_date=excluded.business_date,
                     request_id=excluded.request_id,requested_ms=excluded.requested_ms,
                     trigger_kind='scheduled',last_poll_ms=excluded.last_poll_ms,state='queued'
-                WHERE business_date!=? OR requested_ms<=?`)
-                .bind(today,crypto.randomUUID(),now,now,today,now-INTERVAL_MS),
+                WHERE business_date!=? OR requested_ms<=?
+                    OR (state IN ('verified','failed') AND EXISTS (
+                        SELECT 1 FROM promotion_rechecks q JOIN daily_operations_drafts d USING(business_date,revision)
+                        WHERE q.business_date=? AND q.prior_lease=promotion_verification.request_id))`)
+                .bind(today,crypto.randomUUID(),now,now,today,now-INTERVAL_MS,today),
             db.prepare(`UPDATE promotion_verification SET state='running',last_poll_ms=?
                 WHERE id=1 AND business_date=? AND state='queued' AND requested_ms>?
                 RETURNING request_id,trigger_kind`).bind(now,today,cutoff),
@@ -300,7 +303,32 @@ async function saveDraft(request, env, today) {
                 SELECT 1 FROM promotion_commands WHERE business_date=? AND actor='scheduler'
                 AND state='running' AND requested_ms>?)`:''}`)
             .bind(revision,plan,day,version,...(handover?[day,Date.now()-90000]:[]));
-    const result = await statement.run();
+    const writes=[statement];
+    if(automatic && day===today){
+        const now=Date.now();
+        const prior=version==='new'?null:JSON.parse(await db.prepare(
+            'SELECT plan FROM daily_operations_drafts WHERE business_date=? AND revision=?'
+        ).bind(day,version).first('plan') || 'null');
+        // Only an accepted draft can create work. Preserve a running collector's lease,
+        // then ask for a second read even if the normal cooldown has not elapsed.
+        for(const channel of ['fast','standard']){
+            // No automatic takeover of a channel that was never configured.
+            if(!rows[channel].windows.length && !(prior?.automatic && prior[channel].windows.length))continue;
+            writes.push(db.prepare(`INSERT OR REPLACE INTO promotion_rechecks
+                SELECT business_date,?,revision,?,(SELECT request_id FROM promotion_verification WHERE id=1)
+                FROM daily_operations_drafts WHERE business_date=? AND revision=?`)
+                .bind(channel,now,day,revision));
+        }
+        writes.push(db.prepare(`INSERT INTO promotion_verification
+            SELECT 1,?,?,?,'scheduled',NULL,'queued' WHERE EXISTS (
+                SELECT 1 FROM daily_operations_drafts WHERE business_date=? AND revision=?)
+            ON CONFLICT(id) DO UPDATE SET business_date=excluded.business_date,
+                request_id=excluded.request_id,requested_ms=excluded.requested_ms,
+                trigger_kind='scheduled',state='queued'
+            WHERE business_date<>excluded.business_date OR state<>'running' OR requested_ms<=?`)
+            .bind(day,crypto.randomUUID(),now,day,revision,now-LEASE_MS));
+    }
+    const [result]=await db.batch(writes);
     if(!result.meta.changes && handover)
         return json({error:'启停正在执行或配置已变化，请刷新后再切换为人工模式'},409);
     return result.meta.changes ? json({day,version:revision}) : json({error:'已有新版本，请重新打开投放配置'},409);

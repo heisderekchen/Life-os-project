@@ -21,8 +21,8 @@ describe('mobile module directory', () => {
     expect(screen.queryByRole('region', { name: '身心健康' })).not.toBeInTheDocument()
     expect(screen.queryByRole('region', { name: '成长' })).not.toBeInTheDocument()
     expect(screen.queryByRole('region', { name: '总览' })).not.toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: /HappyspaBench/ }))
-    expect(onSelect).toHaveBeenCalledWith('happyspa-bench')
+    expect(screen.getByRole('link', { name: '推广通' })).toHaveAttribute('href', '/workbench/promotion/')
+    expect(screen.queryByText(/HappyspaBench/)).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: /健身/ }))
     expect(onSelect).toHaveBeenCalledWith('fitness')
 

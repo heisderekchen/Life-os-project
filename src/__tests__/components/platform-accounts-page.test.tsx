@@ -41,13 +41,14 @@ describe('PlatformAccountsPage', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Accounts & access' })).not.toBeInTheDocument())
   })
 
-  it('keeps HappyspaBench visible when an existing preference predates the module', async () => {
+  it('keeps promotion visible when an existing preference predates the module', async () => {
     useAppStore.setState({ enabledModules: ['dashboard', 'tasks', 'projects', 'notes'] })
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ principal: { role: 'member' } })))
 
     render(<Sidebar />)
 
-    expect(await screen.findByRole('button', { name: 'HappyspaBench' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '推广通' })).toHaveAttribute('href', '/workbench/promotion/')
+    expect(screen.queryByText(/HappyspaBench/)).not.toBeInTheDocument()
   })
 
   it('does not request account data for a non-admin session', async () => {

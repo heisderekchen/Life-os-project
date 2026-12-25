@@ -17,7 +17,7 @@ test('schedule bootstrap and forward migration pass the same gate',()=>{
 async function setup(t,enabled=true){
     const day=shopDate();
     const time=hm=>Date.parse(day+'T'+hm+'+08:00');
-    t.mock.timers.enable({apis:['Date'],now:time('10:14:50')});
+    t.mock.timers.enable({apis:['Date'],now:time('10:00:00')});
     const clock=hm=>t.mock.timers.setTime(time(hm));
     const token=crypto.randomUUID(),secret=crypto.randomUUID();
     const app=await createApp({env:{DAILY_OPERATIONS_SYNC_TOKEN:secret,PROMOTION_CONTROL_TOKEN:token,
@@ -57,7 +57,7 @@ async function setup(t,enabled=true){
 test('no browser after save: two fast slots and one standard, pause at budget or end, no repeat',async t=>{
     const {save,clock,poll,observe,control,receipt}=await setup(t);
     assert.equal((await save()).status,200);
-    await observe(200);assert.equal(await poll(),null);
+    clock('10:14:50');await observe(200);assert.equal(await poll(),null);
     clock('10:15:00');
     assert.equal(await poll(false),null);
     const jobs=(await Promise.all([poll(),poll()])).filter(Boolean);
@@ -241,7 +241,7 @@ test('scheduled checks share a single queue, respect the effective cap and never
 test('preflight is read-only and occurs only during managed lead time',async t=>{
     const {app,base,save,clock,poll,observe}=await setup(t);
     const {version}=(await save()).body;
-    clock('11:00:00');await observe();
+    clock('11:00:00');await observe();assert.equal(await poll(),null);
     clock('13:04:29');assert.equal(await poll(),null);
     assert.equal((await app.get(base)).body.verification.state,'verified');
     clock('13:04:30');assert.equal(await poll(),null);
@@ -440,4 +440,144 @@ test('a storage retry expires before it could pause the next slot',async t=>{
     const retry=(await control('poll',{device})).body.job;
     assert.equal(retry.pauseAttempt,2);
     assert.equal(retry.expiresAt,Date.now()+40000);
+});
+
+test('a managed edit requires a new read, stops the removed slot first and starts the newly eligible channel once',async t=>{
+    const {save,clock,rows,observe,poll,receipt,app,base}=await setup(t);
+    const {version}=(await save()).body;
+    clock('10:15:00');await observe(200);await receipt(await poll());
+    clock('10:16:00');await observe(240,'推广中');
+    clock('10:16:03');
+    rows.fast.windows.shift();
+    rows.standard.windows=[{start:'10:10',end:'10:30',fen:800}];
+    assert.equal((await save(version)).status,200);
+    const pending=(await app.get(base)).body;
+    assert.equal(pending.verification.state,'queued');
+    assert.deepEqual(pending.control.rechecking.sort(),['fast','standard']);
+    assert.equal(await poll(),null);
+    assert.equal((await save(version)).status,409);
+    clock('10:16:06');await observe(250,'推广中','已暂停',20000,100);
+    const stop=await poll();assert.equal(stop.channel,'fast');assert.equal(stop.target,'已暂停');
+    await receipt(stop);
+    assert.equal((await app.get(base)).body.control.job.pause.reason,'outside');
+    assert.equal(await poll(),null);
+    clock('10:16:10');await observe(250,'已暂停','已暂停',20000,100);
+    const jobs=(await Promise.all([poll(),poll()])).filter(Boolean);
+    assert.equal(jobs.length,1);assert.equal(jobs[0].channel,'standard');
+    assert.equal(jobs[0].target,'推广中');assert.equal(jobs[0].budget,900);
+    assert.deepEqual((await app.get(base)).body.control.rechecking,[]);
+});
+
+test('raising a capped slot restarts only for the unspent amount and keeps the measured stop reason',async t=>{
+    const {save,clock,rows,observe,poll,receipt,app,base,control,verifiedRead}=await setup(t);
+    const {version}=(await save()).body;
+    clock('10:15:00');await observe(200);await receipt(await poll());
+    clock('10:16:00');await observe(710,'推广中');await receipt(await poll());
+    clock('10:16:02');await observe(710);
+    rows.fast.windows[0].fen=800;
+    clock('10:17:00');await save(version);
+    assert.deepEqual((await app.get(base)).body.control.job.pause,{reason:'slot',used:510,limit:500,slotEnd:'10:45'});
+    assert.equal(await poll(),null);
+    clock('10:17:03');await observe(710);
+    const start=await poll();assert.equal(start.target,'推广中');assert.equal(start.budget,1000);
+    assert.equal((await control('check',{id:start.id})).status,200);
+    clock('10:17:06');await verifiedRead(710);
+    assert.equal((await control('check',{id:start.id})).status,200);
+    await receipt(start);
+    clock('10:18:00');await observe(1000,'推广中');
+    assert.equal((await poll()).target,'已暂停');
+});
+
+test('editing a running slot preserves its baseline and new end, lowering the cap stops it',async t=>{
+    const {save,clock,rows,observe,poll,receipt,app,base}=await setup(t);
+    const first=await save();
+    clock('10:15:00');await observe(250);await receipt(await poll());
+    clock('10:15:05');await observe(300,'推广中');
+    rows.fast.windows[0]={start:'10:10',end:'11:00',fen:600};
+    const edit=await save(first.body.version);
+    clock('10:15:10');await observe(310,'推广中');
+    assert.equal(await poll(),null);
+    clock('10:46:00');await observe(650,'推广中');
+    assert.equal(await poll(),null);
+    assert.equal((await app.get(base)).body.control.runs.fast.initialFen,250);
+    rows.fast.windows[0].fen=300;
+    await save(edit.body.version);
+    clock('10:46:03');await observe(650,'推广中');
+    assert.equal((await poll()).target,'已暂停');
+    assert.equal((await app.get(base)).body.control.job.pause.used,400);
+});
+
+test('an earlier collector lease cannot authorize a new revision, even when it completes after save',async t=>{
+    const {save,clock,observe,poll,app,base}=await setup(t);
+    const {version}=(await save()).body;
+    clock('10:15:00');
+    const read={as:'anonymous',bearer:app.env.DAILY_OPERATIONS_SYNC_TOKEN};
+    const sync=base+'/sync';
+    const old=(await app.post(sync+'?task=poll',{},read)).body.requestId;
+    clock('10:15:01');await save(version);
+    assert.equal((await app.get(base)).body.verification.state,'running');
+    clock('10:15:02');
+    const flows=['fast','standard'].map(id=>({id,last:'10:15:02',state:'进行中',step:0,passed:[],evidence:[],
+        issue:'',action:'',source:'',metrics:{status:'已暂停',budget:10000,spent:100}}));
+    const payload={day:shopDate(),flows,capturedAt:Date.now(),hourly:{asOf:shopDate(),daily:[],samples:[],profiles:[]}};
+    assert.equal((await app.post(sync,payload,{...read,headers:{'X-Verification-Id':old}})).status,200);
+    assert.equal(await poll(),null);
+    clock('10:15:05');await observe(150);
+    assert.equal((await poll()).budget,650);
+});
+
+test('a manual pause remains visible and blocks a same-slot restart after an edit',async t=>{
+    const {save,clock,rows,observe,poll,receipt,app,base,day}=await setup(t);
+    const {version}=(await save()).body;
+    clock('10:15:00');await observe(100);await receipt(await poll());
+    clock('10:15:05');await observe(130,'推广中');
+    await app.post(base+'?control=1',{day,version,capturedAt:Date.now(),channel:'fast',target:'已暂停'});
+    await receipt(await poll());
+    clock('10:15:10');await observe(130);
+    rows.fast.windows[0].fen=600;
+    await save(version);
+    clock('10:15:20');await observe(130);
+    assert.equal(await poll(),null);
+    assert.equal((await app.get(base)).body.control.job.pause.reason,'manual');
+});
+
+test('editing tomorrow never rechecks or changes today',async t=>{
+    const {app,base,rows,day,poll}=await setup(t);
+    const tomorrow=new Date(Date.parse(day)+86400000).toISOString().slice(0,10);
+    assert.equal((await app.post(base,{day:tomorrow,rows,automatic:true,version:'new'})).status,200);
+    assert.equal((await app.get(base)).body.verification,null);
+    assert.equal(await poll(),null);
+});
+
+test('a confirmed ended campaign finishes the edit check without an on/off command',async t=>{
+    const {save,clock,observe,poll,app,base}=await setup(t);
+    await save();
+    clock('10:15:00');await observe(0,'已结束');
+    assert.equal(await poll(),null);
+    assert.deepEqual((await app.get(base)).body.control.rechecking,[]);
+});
+
+test('a matching live plan is monitored without a toggle, a never-managed channel stays independent',async t=>{
+    const {save,clock,rows,observe,poll,app,base}=await setup(t);
+    rows.standard.windows=[];
+    await save();
+    clock('10:15:00');await observe(150,'推广中','推广中');
+    assert.equal(await poll(),null);
+    assert.equal(await poll(),null);
+    assert.equal((await app.get(base)).body.control.runs.fast.initialFen,0);
+    clock('10:15:15');await observe(500,'推广中','推广中');
+    const stop=await poll();assert.equal(stop.channel,'fast');assert.equal(stop.target,'已暂停');
+    assert.equal(await poll(),null);
+});
+
+test('removing all slots from a previously managed channel still pauses it on the fresh reading',async t=>{
+    const {save,clock,rows,observe,poll,receipt}=await setup(t);
+    const first=await save();
+    clock('10:15:00');await observe(100);await receipt(await poll());
+    clock('10:15:03');await observe(120,'推广中');
+    rows.fast.windows=[];
+    await save(first.body.version);
+    assert.equal(await poll(),null);
+    clock('10:15:07');await observe(125,'推广中');
+    const stop=await poll();assert.equal(stop.channel,'fast');assert.equal(stop.target,'已暂停');
 });

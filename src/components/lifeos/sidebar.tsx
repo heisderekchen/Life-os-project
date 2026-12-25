@@ -25,7 +25,6 @@ import {
   ChevronDown,
   Maximize2,
   ShieldCheck,
-  Activity,
   Dumbbell,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -36,10 +35,9 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import { useIsMobile } from '@/hooks/use-mobile'
 import { WorkspaceSwitcher, useGrantedWorkspaces } from '@/components/lifeos/myos/workspace-switcher'
 
-// These are core entry points, not optional setup-wizard apps. Keeping the
-// bench here makes a newly shipped read-only safety surface visible to people
-// whose persisted module list predates it, without changing that preference.
-const ALWAYS_VISIBLE_MODULE_IDS: ModuleId[] = ['accounts', 'dashboard', 'myos', 'reminders', 'projects', 'fitness', 'happyspa-bench']
+import { promotionEntry, PromotionLink } from './promotion-link'
+
+const ALWAYS_VISIBLE_MODULE_IDS: ModuleId[] = ['accounts', 'dashboard', 'myos', 'reminders', 'projects', 'fitness']
 
 function WorkspaceLinks() {
   const { workspaces, status } = useGrantedWorkspaces()
@@ -117,7 +115,7 @@ function SidebarContent({ collapsed }: { collapsed: boolean }) {
         { id: 'goals' as ModuleId, label: t('nav.goals'), icon: Target },
         { id: 'learning' as ModuleId, label: t('nav.learning'), icon: GraduationCap },
         { id: 'finance' as ModuleId, label: t('nav.finance'), icon: Wallet },
-        { id: 'happyspa-bench' as ModuleId, label: 'HappyspaBench', icon: Activity },
+        promotionEntry,
       ],
     },
   ], [t])
@@ -133,7 +131,7 @@ function SidebarContent({ collapsed }: { collapsed: boolean }) {
 
   const filteredSections = visibleSections.map(section => ({
     ...section,
-    items: section.items.filter(item => ALWAYS_VISIBLE_MODULE_IDS.includes(item.id) || enabledModules.includes(item.id))
+    items: section.items.filter(item => item.id === promotionEntry.id || ALWAYS_VISIBLE_MODULE_IDS.includes(item.id) || enabledModules.includes(item.id))
   })).filter(section => section.items.length > 0)
 
   return (
@@ -167,11 +165,13 @@ function SidebarContent({ collapsed }: { collapsed: boolean }) {
                   {section.items.map((mod) => {
                     const isActive = activeModule === mod.id
                     const Icon = mod.icon
+                    const LinkOrButton = mod.id === promotionEntry.id ? PromotionLink : 'button'
                     const btn = (
-                      <button
+                      <LinkOrButton
                         key={mod.id}
                         aria-current={isActive ? 'page' : undefined}
-                        onClick={() => handleNav(mod.id)}
+                        aria-label={collapsed ? mod.label : undefined}
+                        onClick={mod.id === promotionEntry.id ? undefined : () => handleNav(mod.id)}
                         className={cn(
                           'w-full flex items-center gap-2.5 rounded-md text-sm transition-colors duration-150',
                           collapsed ? 'justify-center px-2 py-2' : 'min-h-11 px-2 py-2',
@@ -184,7 +184,7 @@ function SidebarContent({ collapsed }: { collapsed: boolean }) {
                       >
                         <Icon className="h-4 w-4 shrink-0" />
                         {!collapsed && <span className="truncate">{mod.label}</span>}
-                      </button>
+                      </LinkOrButton>
                     )
                     return collapsed ? (
                       <Tooltip key={mod.id}><TooltipTrigger asChild>{btn}</TooltipTrigger><TooltipContent side="right">{mod.label}</TooltipContent></Tooltip>

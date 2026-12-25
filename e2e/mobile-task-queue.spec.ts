@@ -131,7 +131,7 @@ for (const scenario of [
   { name: 'unfolded-landscape', width: 940, height: 820, screen: { width: 940, height: 820 } },
   { name: 'desktop-site', width: 1280, height: 900, screen: { width: 820, height: 940 } },
 ]) {
-  test(`Fold 8 ${scenario.name} keeps Happy Spa reachable`, async ({ browser, baseURL }, testInfo) => {
+  test(`Fold 8 ${scenario.name} keeps promotion reachable`, async ({ browser, baseURL }, testInfo) => {
     const context = await browser.newContext({
       baseURL, viewport: { width: scenario.width, height: scenario.height },
       screen: scenario.screen, hasTouch: true, isMobile: true,
@@ -145,7 +145,6 @@ for (const scenario of [
       await page.route('**/api/**', async route => {
         const path = new URL(route.request().url()).pathname
         // No production reads or writes: all API responses are fixtures.
-        if (path.endsWith('/api/happyspa-bench/snapshot')) return route.fulfill({ status: 503, json: { error: 'fixture unavailable' } })
         const json = path.endsWith('/api/app-state') ? { initialized: true, appInitialized: true, preferencesVersion: true, hasLifeOsData: true, setupComplete: true, revision: 'fold-fixture', preferences }
           : path.endsWith('/api/platform/session') ? { principal: { role: 'user' } }
           : path.endsWith('/api/platform/workspaces') ? { workspaces: [] }
@@ -162,7 +161,7 @@ for (const scenario of [
       const apps = page.getByRole('button', { name: '应用与渠道', exact: true })
       await expect(apps).toBeVisible()
       await expect(page.getByRole('button', { name: '切换业务工作台' })).toBeVisible()
-      await expect(page.getByRole('button', { name: '乐轻松工作台', exact: true })).toBeVisible()
+      await expect(page.getByRole('link', { name: '推广通', exact: true })).toBeVisible()
       await expect.poll(async () => page.evaluate(() => ({
         fits: document.documentElement.scrollWidth <= innerWidth,
         usable: (() => {
@@ -173,10 +172,7 @@ for (const scenario of [
       }))).toEqual({ fits: true, usable: true })
       await page.screenshot({ path: testInfo.outputPath('overview.png') })
       await apps.click()
-      const bench = page.getByRole('button', { name: /HappyspaBench/ })
-      await expect(bench).toBeVisible()
       await page.screenshot({ path: testInfo.outputPath('apps.png') })
-      await bench.click()
       const promotion = page.getByRole('link', { name: '推广通', exact: true })
       await expect(promotion).toBeVisible()
       await expect(promotion).toHaveAttribute('href', '/workbench/promotion/')
@@ -187,10 +183,10 @@ for (const scenario of [
       await expect(nav).toBeVisible()
       await expect(promotion).toBeVisible()
       await nav.getByRole('button', { name: '我的', exact: true }).click()
-      await page.getByRole('button', { name: '乐轻松工作台', exact: true }).click()
       await expect(promotion).toBeVisible()
+      await promotion.scrollIntoViewIfNeeded()
       await expect(promotion).toBeInViewport()
-      await page.screenshot({ path: testInfo.outputPath('bench.png'), animations: 'disabled' })
+      await page.screenshot({ path: testInfo.outputPath('promotion-entry.png'), animations: 'disabled' })
     } finally {
       await context.close()
     }
