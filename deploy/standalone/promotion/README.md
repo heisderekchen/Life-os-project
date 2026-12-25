@@ -2,6 +2,16 @@
 
 工作台所有者从「应用与渠道」直接进入「推广通」，也可打开 `/workbench/promotion/`。两个计划共用推广通模块。浏览器只请求工作台同源的 `/workbench/api/promotion`。后台采集与启停使用 `/workbench/api/promotion/sync`。
 
+## 历史表现中的核销
+
+核销统计点评渠道已完成的普通服务订单。每单计一次，按门店日期和北京时间的服务开始小时归档。核销不代表平台验券时间。某天有已完成的普通服务、但没有点评订单时，核销为零。全天都没有已完成的普通服务或存在无效的点评服务时间时，该天不参与核销统计。访问、下单和核销分别按各自有记录的日期汇总。
+
+生产 myOS 首次启动时在私有数据目录创建权限为 0600 的 `promotion.db.redemptions-key`，重启沿用同一份随机密钥。通过 HTTPS 从生产站点的 `/workbench/api/promotion/redemptions-key` 核对该密钥的 SHA-256 指纹。将指纹写入 CORE 的生产发布密钥 `PROMOTION_REDEMPTIONS_TOKEN_SHA256`，发布到生产 Worker 后生效。该指纹本身不能用于读取客流。手动管理密钥的实例可通过服务端 `PROMOTION_REDEMPTIONS_TOKEN` 注入独立的 64 位小写十六进制随机字符串，其指纹不公开。不要复用登录、设备、簿记凭据。测试环境不要接入生产数据。
+
+myOS 启动时及此后每 30 分钟从 `https://happyspa.dev/api/reports/promotion-redemptions` 读取最近 90 个已结束自然日的逐小时汇总。通过校验后整批替换 `promotion.db` 中的 `promotion_redemptions` 快照。断网、鉴权失败、空快照或格式异常时保留上次记录，服务日志会提示刷新失败。失败后一分钟重试。撤销访问时先在 CORE 停用对应的校验摘要。
+
+上线后在「投放配置 → 历史表现 → 每日明细」核对昨天的核销数、同星期的具体时段及覆盖天数。再次同步经营宝数据，确认核销未被覆盖。
+
 ## 设备配置
 
 采集和启停脚本从设备本机的 `~/.config/myos/promotion.json` 读取门店和计划编号。也可用 `MYOS_PROMOTION_DEVICE_FILE` 指定设备上的配置文件。将 `store`、`fast`、`standard` 分别设为门店、极速推和标准版的数字字符串，文件权限设为 600。编号缺失或重复时脚本停止，测试只使用虚构编号。设备配置、暂停锁和回执留在设备上，不要放入仓库。

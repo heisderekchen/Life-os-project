@@ -342,10 +342,11 @@ export async function dailyOperations(request, env, url, today, actor) {
     if (request.method !== 'GET') return json({error:'Method not allowed'},405);
     const day = url.searchParams.get('day') ?? today;
     if (!dayKey(day) || day < today) return json({error:'请选择今天或未来日期'},400);
-    const [source, draft, task] = await db.batch([
+    const [source, draft, task, trafficSnapshot] = await db.batch([
         db.prepare('SELECT payload FROM daily_operations_source WHERE id=1'),
         db.prepare('SELECT revision,plan FROM daily_operations_drafts WHERE business_date=?').bind(day),
-        db.prepare('SELECT state,requested_ms,trigger_kind,last_poll_ms FROM promotion_verification WHERE business_date=?').bind(today)
+        db.prepare('SELECT state,requested_ms,trigger_kind,last_poll_ms FROM promotion_verification WHERE business_date=?').bind(today),
+        db.prepare('SELECT payload FROM promotion_redemptions WHERE id=1')
     ]);
     const latest = JSON.parse(source.results[0]?.payload || 'null');
     const current = latest?.day === today ? latest : null;
@@ -360,6 +361,7 @@ export async function dailyOperations(request, env, url, today, actor) {
     const plan = {day, rows, automatic, canSchedule, version:saved?.revision || 'new', mode:saved?'manual':template?'auto':'preview',
         source:saved?'工作台 已保存':template?'来自 Get2Work 今日配置':'待设置',
         hourly:current?.hourly || {asOf:today,daily:[],samples:[],profiles:[]}};
+    plan.hourly.redemptions = JSON.parse(trafficSnapshot.results[0]?.payload || '[]');
     if (url.searchParams.has('day')) return json(plan);
     const flows = current?.flows || [];
     for (const f of flows) {
