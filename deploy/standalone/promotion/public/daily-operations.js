@@ -160,7 +160,12 @@ function trafficReference(data,day,mode,n,method,estimate=false) {
     history[key]=!history.days.length?null:period?period[key].map(v=>v/(method==='total'?1:n)):
       Array.from({length:24},(_,i)=>combine(samples,r=>r[key][i]));
   }
-  return {dates,daily,history,summary,detailSummary,dailyCount:detailDays.length,measured,estimated,canEstimate,period,basis,samples};
+  // Redemptions have their own coverage and never use estimated visit profiles.
+  const redemptions=select(data.redemptions?.filter(row=>Array.isArray(row.redeem) &&
+    row.redeem.length===24 && row.redeem.every(x=>Number.isSafeInteger(x) && x>=0)));
+  history.redeem=redemptions.length?Array.from({length:24},(_,i)=>combine(redemptions,r=>r.redeem[i])):null;
+  detailSummary.redeem=summary.redeem=combine(redemptions,r=>sum(r.redeem));
+  return {dates,daily,history,summary,detailSummary,redemptions,dailyCount:detailDays.length,measured,estimated,canEstimate,period,basis,samples};
 }
 // Estimate partial hours by overlap. Keep minute weights integral until the final division.
 function adReference(rows, dates, method, channel) {
@@ -466,6 +471,7 @@ function mountDraft(slot, refreshBoard) {
           <strong>${title}</strong>
           <span>${key==='shop'?'访问':'点击'} <b>—</b></span>
           <span>${metricLabel[key]} <b>—</b></span>
+          ${key==='shop'?'<span class="redeem">核销 <b>—</b></span>':''}
         </div>
         <div class="drag-track" data-track="${key}" tabindex="0" role="slider" aria-label="${title}${key==='shop'?'':'投放'}时间轴" aria-valuemin="0" aria-valuemax="23">
           <div class="hour-plot" aria-hidden="true"></div><div class="lane-scale" aria-hidden="true"></div>
@@ -572,8 +578,8 @@ function mountDraft(slot, refreshBoard) {
   // Report buckets are whole hours. A partial edge contributes between zero
   // and its entire count. Count each touched bucket at most once per window.
   function rangeStats({a,b}) {
-    return ['visit','buy'].map(key=>{
-      if(!history?.days?.length || a>=b)return '—';
+    return ['visit','buy','redeem'].map(key=>{
+      if(!history?.[key] || a>=b)return '—';
       let low=0,high=0;
       for(let i=Math.floor(a/60);i<Math.ceil(b/60);i++){
         const n=history[key]?.[i];
@@ -581,7 +587,7 @@ function mountDraft(slot, refreshBoard) {
         high+=n;
         if(a<=i*60 && (i+1)*60<=b)low+=n;
       }
-      const approx=history.estimated?'≈':'';
+      const approx=key!=='redeem' && history.estimated?'≈':'';
       const num=n=>n>0&&n<.05?'<0.1':String(Math.round(n*10)/10);
       return approx+(low===high?num(low):num(Math.floor(low*10+1e-8)/10)+'–'+num(Math.ceil(high*10-1e-8)/10));
     });
@@ -591,8 +597,10 @@ function mountDraft(slot, refreshBoard) {
     const valid=w && w.a<w.b;
     const label=mode==='error'?'时段无效':mode==='day'?'全天'+method.selectedOptions[0].textContent:valid?format(w):'选择时段';
     const daily=(mode==='day' || history?.dailyOnly) && history?.dailySummary;
-    const values={shop:daily|| (valid?rangeStats(w):['—','—'])};
-    axis.querySelector('[data-values=shop] strong').dataset.unit=history?.dailyOnly?'全日':daily?'人':'人次';
+    const values={shop:daily|| (valid?rangeStats(w):['—','—','—'])};
+    const shopLegend=axis.querySelector('[data-values=shop]');
+    shopLegend.classList.toggle('full-day',!!daily);
+    shopLegend.querySelector('strong').dataset.unit=daily?'全日':'人次';
     let note='';
     for(const f of fields){
       const stats=slotMetrics(f,w);
@@ -607,10 +615,13 @@ function mountDraft(slot, refreshBoard) {
       focusBand.style.width=(w.b-w.a)/14.4+'%';
     }
     axis.classList.toggle('inspecting',mode==='hour');
-    const text=[label,note,history?.dailyOnly?'客流为全日人数':daily?'人数':'人次'];
+    const text=[label,note,daily?'全日访问和下单按人数，核销按人次':'人次'];
     for(const [key,counts] of Object.entries(values)){
       const legend=axis.querySelector('[data-values="'+key+'"]');
-      legend.querySelectorAll('b').forEach((b,i)=>b.textContent=counts[i]);
+      legend.querySelectorAll('b').forEach((b,i)=>{
+        b.textContent=counts[i];
+        b.classList.toggle('missing',counts[i]==='—');
+      });
       text.push(lanes[key],...Array.from(legend.querySelectorAll('span'),span=>span.textContent));
     }
     for(const rail of tracks.values()){
@@ -686,20 +697,21 @@ function mountDraft(slot, refreshBoard) {
     backButton.focus({preventScroll:true});
   };
   backButton.onclick=returnToAxis;
-  function weekdayRows({dates,history:series,samples,measured}) {
-    if (!measured) return;
+  function weekdayRows({dates,history:series,samples,measured,redemptions}) {
+    if (!measured && !redemptions.length) return;
     const label=method.value==='avg'?'平均':method.value==='total'?'合计':'加权平均';
     const stamp=day=>day.slice(5).replace('-','/');
-    const stat=n=>n>0&&n<.05?'&lt;0.1':String(Math.round(n*10)/10);
+    const stat=n=>n==null?'—':n>0&&n<.05?'&lt;0.1':String(Math.round(n*10)/10);
     const hours=Array.from({length:24},(_,i)=>{
       const detail=dates.map(day=>{
         const item=samples.find(x=>x.row.day===day)?.row;
-        return '<div class="weekday-line"><span>'+stamp(day)+'</span><span>'+(item?.visit[i]??'—')+'</span><span>'+(item?.buy[i]??'—')+'</span></div>';
+        const redeem=redemptions.find(x=>x.row.day===day)?.row.redeem[i];
+        return '<div class="weekday-line"><span>'+stamp(day)+'</span><span>'+(item?.visit[i]??'—')+'</span><span>'+(item?.buy[i]??'—')+'</span><span>'+(redeem??'—')+'</span></div>';
       }).join('');
       return '<button type="button" class="weekday-line" aria-expanded="false"><span>'+clock(i*60)+'–'+clock((i+1)*60)+'</span><b>'+
-        stat(series.visit[i])+'</b><b>'+stat(series.buy[i])+'</b></button><section hidden>'+detail+'</section>';
+        stat(series.visit?.[i])+'</b><b>'+stat(series.buy?.[i])+'</b><b>'+stat(series.redeem?.[i])+'</b></button><section hidden>'+detail+'</section>';
     }).join('');
-    table.insertAdjacentHTML('beforeend','<div class="weekday-line"><span>时段 · '+label+'</span><span>访问人数</span><span>下单人数</span></div>'+hours);
+    table.insertAdjacentHTML('beforeend','<div class="weekday-line"><span>时段 · '+label+'</span><span>访问</span><span>下单</span><span>核销</span></div>'+hours);
   }
   function reference(h) {
     const dow=new Date(current).getUTCDay();
@@ -719,11 +731,11 @@ function mountDraft(slot, refreshBoard) {
     const {dates,history:series,daily,estimated}=r;
     series.dates=dates;
     // Daily UVs are separate observations. Never distribute them over the 24 hours.
-    if(r.dailyCount && !series.days.length){
+    if(r.dailyCount && !series.days.length && !series.redeem){
       series.dailyOnly={count:r.dailyCount,days:dates.length};
     }
-    if(daily.length || series.dailyOnly){
-      series.dailySummary=[r.detailSummary.visit,r.detailSummary.buy].map(x=>x>0&&x<.05?'<0.1':String(Math.round(x*10)/10));
+    if(daily.length || (r.dailyCount && !series.days.length)){
+      series.dailySummary=[r.detailSummary.visit,r.detailSummary.buy,r.detailSummary.redeem].map(x=>x==null?'—':x>0&&x<.05?'<0.1':String(Math.round(x*10)/10));
     }
     const count=dates.length;
     const span=d(dates.at(-1))+'–'+d(dates[0]);
@@ -731,12 +743,13 @@ function mountDraft(slot, refreshBoard) {
     const rows=adRows(h);
     const [fastDays,standardDays]=['fast','standard'].map(key=>adReference(rows,dates,'total',key).count);
     const allDay={a:0,b:1440};
-    const gaps=coverage===count && fastDays===count && standardDays===count && !estimated && (!daily.length || daily.length===count)?'':
-      ' · 分时客流 '+coverage+'/'+count+(estimated?'（估算 '+estimated+' 天）':'')+
+    const gaps=coverage===count && r.redemptions.length===count && fastDays===count && standardDays===count && !estimated && (!daily.length || daily.length===count)?'':
+      ' · 访问/下单分时 '+coverage+'/'+count+(estimated?'（估算 '+estimated+' 天）':'')+
+      ' · 核销 '+r.redemptions.length+'/'+count+
       (fastDays===standardDays?' · 广告 '+fastDays+'/'+count:' · 极速推 '+fastDays+'/'+count+' · 标准版 '+standardDays+'/'+count)+
       (daily.length && daily.length!==coverage?' · 全日 '+daily.length+'/'+count:'');
     head.textContent=span+gaps;
-    head.title='门店客流按人次，非整点显示范围。≈ 表示广告数据按重叠分钟估算。';
+    head.title='分时按人次，核销按服务开始时间统计。非整点显示范围。≈ 表示广告数据按重叠分钟估算。';
     estimate.hidden=!r.canEstimate;
     estimate.textContent=estimated?'仅实测':'估算缺口';
     estimate.setAttribute('aria-pressed',String(!!estimated));
@@ -746,16 +759,17 @@ function mountDraft(slot, refreshBoard) {
       {day:null,dates,method:method.value}];
     const same=mode.value==='same';
     table.classList.toggle('by-weekday',same);
-    table.innerHTML='<div><span>日期</span>'+(same?'<span>客流分时</span>':'')+'<span>全日访问</span><span>全日下单</span><span>极速点击</span><span>极速消耗</span><span>标准点击</span><span>标准均价</span></div>'+
+    table.innerHTML='<div><span>日期</span><span>全日访问</span><span>全日下单</span><span>全日核销</span>'+(same?'<span>访问/下单分时</span>':'')+'<span>极速点击</span><span>极速消耗</span><span>标准点击</span><span>标准均价</span></div>'+
       totals.map(item=>{
         const hours=item.day?(r.samples.some(x=>x.row.day===item.day)?'完整':'缺失'):coverage+'/'+count;
         const stat=item.day?h.daily?.find(row=>row.day===item.day):r.detailSummary;
+        const redeem=item.day?r.redemptions.find(x=>x.row.day===item.day)?.row.redeem.reduce((a,b)=>a+b,0):stat.redeem;
         const result=key=>adReference(rows,item.dates,item.method,key).stats(allDay);
         const fast=result('fast'), standard=result('standard');
-        return `<div><span>${item.day?d(item.day):method.selectedOptions[0].textContent}</span>${same?'<span>'+hours+'</span>':''}<b>${number(stat?.visit)}</b><b>${number(stat?.buy)}</b><b>${number(fast?.clicks)}</b><b>${price(fast?.spent)}</b><b>${number(standard?.clicks)}</b><b>${price(standard?.cpc)}</b></div>`;
-      }).join('')+'<p>客流全日按人数，分时按人次，非整点显示范围。广告非整点时段按重叠分钟估算。标准版均价按花费除以点击次数计算。'+
+        return `<div><span>${item.day?d(item.day):method.selectedOptions[0].textContent}</span><b>${number(stat?.visit)}</b><b>${number(stat?.buy)}</b><b>${number(redeem)}</b>${same?'<span>'+hours+'</span>':''}<b>${number(fast?.clicks)}</b><b>${price(fast?.spent)}</b><b>${number(standard?.clicks)}</b><b>${price(standard?.cpc)}</b></div>`;
+      }).join('')+'<p>访问、下单全日按人数，分时按人次。核销按服务开始时间计人次。各项按有记录的日期统计，— 表示缺失。非整点显示范围。广告非整点时段按重叠分钟估算。标准版均价按花费除以点击次数计算。'+
       (method.value==='weighted'?'越近的日期权重越大，花费与点击同步加权。':'')+
-      (estimated?'缺失的客流按近 7 天分时占比估算。':'')+'</p>';
+      (estimated?'缺失的访问、下单按近 7 天分时占比估算。':'')+'</p>';
     if(same)weekdayRows(r);
     return series;
   }
@@ -775,10 +789,10 @@ function mountDraft(slot, refreshBoard) {
     const plot=(rail,values,max)=>{
       const shop=rail.dataset.track==='shop';
       const scale=rail.querySelector('.lane-scale');
-      const labeled=values[0]?.some(Number.isFinite);
+      const labeled=shop?values.some(v=>v?.some(Number.isFinite)):values[0]?.some(Number.isFinite);
       scale.textContent=!labeled?'':shop?String(Math.ceil(max[0])):'¥'+max[1]/100;
       scale.dataset.clickLimit=!shop && labeled?max[0]+'次':'';
-      scale.title=shop?'访问与下单':rail.dataset.track==='fast'?'消耗金额（元）':'单次点击均价（元）';
+      scale.title=shop?'访问、下单、核销':rail.dataset.track==='fast'?'消耗金额（元）':'单次点击均价（元）';
       const fallback=shop && h?.dailyOnly;
       rail.querySelector('.shop-daily')?.remove();
       rail.classList.toggle('no-profile',!!data && !labeled && !fallback);
@@ -794,17 +808,18 @@ function mountDraft(slot, refreshBoard) {
       }
       rail.querySelector('.hour-plot').innerHTML=Array.from({length:24},(_,i)=>{
         const height=(v,k)=>v?'max(2px, '+100*v/max[k]+'%)':'0';
+        if(shop)return '<div>'+values.map((v,k)=>`<i style="height:${height(v?.[i],k)}"></i>`).join('')+'</div>';
         const cost=values[1]?.[i];
-        const second=shop?`<i style="height:${height(cost,1)}"></i>`:
+        const second=
           Number.isFinite(cost) && (cost>0 || values[0][i]>0)?`<em style="bottom:${100*cost/max[1]}%"></em>`:'';
         return `<div><i style="height:${height(values[0]?.[i],0)}"></i>${second}</div>`;
       }).join('');
     };
     axis.classList.toggle('daily-only',!!h?.dailyOnly);
     tracks.get('shop').inert=!!h?.dailyOnly;
-    const store=[h?.visit,h?.buy];
+    const store=[h?.visit,h?.buy,h?.redeem];
     const cap=Math.ceil(Math.max(1,...store.flat().filter(Number.isFinite)));
-    plot(tracks.get('shop'),store,[cap,cap]);
+    plot(tracks.get('shop'),store,[cap,cap,cap]);
     fields.forEach((field,i)=>{
       const peak=Math.max(1,...charts[i][1].filter(Number.isFinite));
       const step=peak>=10000?5000:peak>=1000?1000:100;
@@ -822,11 +837,11 @@ function mountDraft(slot, refreshBoard) {
   };
   function updateRow(field,button,w) {
     const ad=slotMetrics(field,w);
-    const [visit,buy]=rangeStats(w);
+    const [visit,buy,redeem]=rangeStats(w);
     const index=+button.dataset.pick+1;
     const note=ad.estimated?'，广告按分钟估算':'';
     button.setAttribute('aria-label',title(field)+'第'+index+'段 '+format(w)+note+
-      '，访问 '+visit+'，下单 '+buy+'，点击 '+ad.clicks+'，'+metricLabel[field.dataset.channel]+' '+ad.amount);
+      '，访问 '+visit+'，下单 '+buy+'，核销 '+redeem+'，点击 '+ad.clicks+'，'+metricLabel[field.dataset.channel]+' '+ad.amount);
     button.innerHTML=`<time>${format(w)}</time><b>${ad.clicks}</b><b>${ad.amount}</b>`;
   }
 

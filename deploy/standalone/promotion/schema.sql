@@ -122,3 +122,10 @@ CREATE TABLE IF NOT EXISTS promotion_restart_readings (
     request_id TEXT PRIMARY KEY REFERENCES promotion_commands(request_id),
     spent_fen INTEGER NOT NULL CHECK(spent_fen>=0)
 );
+
+-- Independent of the miniDesktop payload, replaced in one write after validation.
+CREATE TABLE IF NOT EXISTS promotion_redemptions (
+    id INTEGER PRIMARY KEY CHECK (id=1),
+    as_of TEXT NOT NULL,
+    payload TEXT NOT NULL CHECK (json_valid(payload))
+);
