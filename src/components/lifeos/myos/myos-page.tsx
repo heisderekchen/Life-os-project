@@ -1,6 +1,7 @@
 'use client'
 
-import { Activity, BookOpen, CalendarDays, Dumbbell, FolderKanban, GraduationCap, Settings, StickyNote, Target, Timer, Wallet } from 'lucide-react'
+import { BookOpen, CalendarDays, Dumbbell, FolderKanban, GraduationCap, Settings, StickyNote, Target, Timer, Wallet } from 'lucide-react'
+import { promotionEntry, PromotionLink } from '../promotion-link'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { useProfile } from '@/lib/api/hooks'
@@ -8,7 +9,6 @@ import { useAppStore, type ModuleId } from '@/stores/app-store'
 import { GrantedWorkspaceList } from './workspace-switcher'
 
 const modules: { id: ModuleId; label: string; icon: typeof FolderKanban }[] = [
-  { id: 'happyspa-bench', label: '乐轻松工作台', icon: Activity },
   { id: 'projects', label: '项目', icon: FolderKanban },
   { id: 'notes', label: '笔记', icon: StickyNote },
   { id: 'calendar', label: '日历', icon: CalendarDays },
@@ -43,6 +43,7 @@ export function MyOsPage() {
       <Card>
         <CardHeader className="pb-3"><CardTitle className="text-base">myOS 模块</CardTitle><CardDescription>个人任务与生活数据仍使用现有 Life OS 页面和存储。</CardDescription></CardHeader>
         <CardContent className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+          <Button asChild variant="outline" className="min-h-11 justify-start gap-2 px-3"><PromotionLink><promotionEntry.icon className="h-4 w-4 shrink-0" />{promotionEntry.label}</PromotionLink></Button>
           {modules.map(({ id, label, icon: Icon }) => <Button key={id} variant="outline" className="min-h-11 justify-start gap-2 px-3" onClick={() => setActiveModule(id)}><Icon className="h-4 w-4 shrink-0" /><span className="truncate">{label}</span></Button>)}
         </CardContent>
       </Card>

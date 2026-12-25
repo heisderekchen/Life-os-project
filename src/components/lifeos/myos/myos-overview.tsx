@@ -4,6 +4,7 @@ import { FormEvent, useEffect, useMemo, useState } from 'react'
 import { Activity, ArrowRight, Bell, Check, CircleDollarSign, Clock3, FolderKanban, ListChecks, Plus, RefreshCw, RotateCw, Sparkles, Target, TriangleAlert } from 'lucide-react'
 import { isBefore, startOfDay } from 'date-fns'
 import { Badge } from '@/components/ui/badge'
+import { promotionEntry, PromotionLink } from '../promotion-link'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -234,7 +235,7 @@ export function MyOsOverview() {
           <p className="mt-0.5 text-sm text-muted-foreground">今天要紧的事，都在这里。</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" className="min-h-11 gap-2 px-3 text-xs" onClick={() => setActiveModule('happyspa-bench')}><Activity className="h-4 w-4 text-primary" />乐轻松工作台<ArrowRight className="h-3.5 w-3.5" /></Button>
+          <Button asChild variant="outline" className="min-h-11 gap-2 px-3 text-xs"><PromotionLink><promotionEntry.icon className="h-4 w-4 text-primary" />{promotionEntry.label}<ArrowRight className="h-3.5 w-3.5" /></PromotionLink></Button>
           <p className="rounded-full border bg-card px-3 py-1.5 text-xs text-muted-foreground">{todayLabel}</p>
         </div>
       </div>

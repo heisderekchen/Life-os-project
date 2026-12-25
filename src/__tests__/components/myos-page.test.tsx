@@ -14,10 +14,10 @@ afterEach(() => {
 })
 
 describe('MyOsPage', () => {
-  it('exposes Happy Spa workbench from the mobile myOS module grid', () => {
+  it('links to promotion from the mobile myOS module grid', () => {
     render(<MyOsPage />)
-    fireEvent.click(screen.getByRole('button', { name: '乐轻松工作台' }))
-    expect(setActiveModule).toHaveBeenCalledWith('happyspa-bench')
+    expect(screen.getByRole('link', { name: '推广通' })).toHaveAttribute('href', '/workbench/promotion/')
+    expect(screen.queryByText(/HappyspaBench/)).not.toBeInTheDocument()
   })
 
   it('exposes fitness from the mobile myOS module grid', () => {

@@ -24,7 +24,12 @@ export async function controlStatus(env,day,flows=[],capturedAt) {
             if(state==='queued')state='expired';
             if(state==='running')state='unknown';
         }
-        return {channel:r.channel,target:r.target,state,reason:r.reason,resolvedAt:r.resolved_ms,requestedAt:r.requested_ms,completedAt:r.completed_ms};
+        const pause=r.target==='已暂停' ? {
+            reason:r.actor==='scheduler'?r.pause_reason:'manual',
+            used:r.used_fen,limit:r.limit_fen,slotEnd:r.slot_end
+        } : null;
+        return {channel:r.channel,target:r.target,state,reason:r.reason,resolvedAt:r.resolved_ms,
+            requestedAt:r.requested_ms,completedAt:r.completed_ms,...(pause?{pause}:{})};
     });
     for(const row of latest.results){
         if(!stopUnconfirmed(row,now,TTL))continue;
@@ -49,12 +54,15 @@ export async function controlStatus(env,day,flows=[],capturedAt) {
     }
     status.jobs=jobs;
     if(env.PROMOTION_SCHEDULE_ENABLED==='1'){
-        const [pulse,runs]=await env.DB.batch([
+        const [pulse,runs,pending]=await env.DB.batch([
             env.DB.prepare('SELECT seen_ms FROM promotion_schedule_agent WHERE id=1'),
             env.DB.prepare(`SELECT channel,start_ms AS startMs,initial_fen AS initialFen
                 FROM promotion_schedule_runs WHERE business_date=? AND start_ms<=? AND end_ms>?`)
-                .bind(day,now,now)
+                .bind(day,now,now),
+            env.DB.prepare(`SELECT channel FROM promotion_rechecks JOIN daily_operations_drafts USING(business_date,revision)
+                WHERE business_date=?`).bind(day)
         ]);
+        status.rechecking=pending.results.map(row=>row.channel);
         status.scheduler=now-pulse.results[0]?.seen_ms<ONLINE;
         status.runs=Object.fromEntries(runs.results.map(({channel,...run})=>[channel,run]));
     }
@@ -147,7 +155,7 @@ export async function runControl(request,env,day,task) {
         if(env.PROMOTION_SCHEDULE_ENABLED!=='1' || typeof body?.id!=='string')return stale();
         if(body.target==='已暂停')return approvePauseRetry(db,day,now,body);
         // A newer *verified* read is safe only if the protected values are unchanged.
-        const row=await db.prepare(`SELECT c.channel,c.captured_ms,r.initial_fen,e.platform_fen,
+        const row=await db.prepare(`SELECT c.channel,c.captured_ms,COALESCE(a.spent_fen,r.initial_fen) AS expected_spent,e.platform_fen,
             s.captured_at,json_extract(s.payload,'$.day') AS day,json_extract(s.payload,'$.flows') AS flows,
             v.state AS verification,v.request_id=json_extract(s.payload,'$.verificationId') AS matched
             FROM promotion_commands c
@@ -156,6 +164,7 @@ export async function runControl(request,env,day,task) {
             JOIN daily_operations_source s ON s.id=1
             JOIN promotion_verification v ON v.id=1
             LEFT JOIN promotion_execution e ON e.request_id=c.request_id
+            LEFT JOIN promotion_restart_readings a ON a.request_id=c.request_id
             WHERE c.request_id=? AND c.business_date=? AND c.state='running' AND c.requested_ms>?
             AND c.target='推广中' AND r.end_ms>? AND json_extract(d.plan,'$.automatic')=1`)
             .bind(body.id,day,now-TTL,now+5000).first();
@@ -166,7 +175,7 @@ export async function runControl(request,env,day,task) {
             !['数据陈旧','阻塞','来源未接入'].includes(flow?.state) && flow?.metrics?.status==='已暂停' &&
             (row.captured_at===row.captured_ms ||
              (row.captured_at>row.captured_ms && row.verification==='verified' && row.matched &&
-              flow.metrics.spent===row.initial_fen && flow.metrics.budget===row.platform_fen));
+              flow.metrics.spent===row.expected_spent && flow.metrics.budget===row.platform_fen));
         return valid?json({valid:true}):stale();
     }
     if (task==='control-poll') {
