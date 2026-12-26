@@ -1,4 +1,5 @@
 import { widgetDevice } from './promotion/widget-device.mjs'
+import { managedIdentity } from './promotion/fcm-identity.mjs'
 import { fcmSender } from './promotion/fcm.mjs'
 import { promotionModule } from './promotion/gateway.mjs'
 import { createFashionRouter } from './fashion/router.mjs'
@@ -468,9 +469,11 @@ async function handlePlatformRequest(req, res, requestUrl, principal) {
 }
 
 const promotions = promotionModule(join(dirname(DB_PATH), 'promotion.db'), BASE_PATH, process.env)
+const managedFCM = PUBLIC_ORIGIN === 'https://happyspa.studio' && !process.env.MYOS_FCM_FILE
+  ? managedIdentity(dirname(DB_PATH)) : null
 const widget = widgetDevice(sqlite, BASE_PATH, username => promotions.handle(
   new Request(PUBLIC_ORIGIN + BASE_PATH + '/api/promotion?widget=1'), { username }, true, false
-), fcmSender(process.env.MYOS_FCM_FILE))
+), managedFCM?.sender ?? fcmSender(process.env.MYOS_FCM_FILE))
 const handleFashion = createFashionRouter({
   dataDir: join(dirname(DB_PATH), 'fashion-workbench'),
   deepseekRelay: process.env.FASHION_DEEPSEEK_RELAY || 'https://happyspa.dev/fashion-source/deepseek',
@@ -508,6 +511,11 @@ async function handleHttpRequest(req, res) {
   try { principal = await resolvePrincipal(env, cookie(req)) } catch { principal = null }
   const moduleAuth = moduleAuthForPrincipal(principal)
 
+  if (managedFCM && pathname === BASE_PATH + '/api/promotion/widget/configure') {
+    const result = await managedFCM.configure(await toWebRequest(req, requestUrl), forwardedSecure(req))
+    if (result.ok) widget.attachSender(managedFCM.sender)
+    return sendWebResponse(res, result)
+  }
   if (widget.matches(pathname)) {
     const result = await widget.handle(await toWebRequest(req, requestUrl), principal,
       forwardedSecure(req), mutationRequestAllowed(req))

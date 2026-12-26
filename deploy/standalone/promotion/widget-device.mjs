@@ -106,6 +106,6 @@ export function widgetDevice(db, base, snapshot, sender, now = Date.now) {
         return json({snapshot:value,android:sender?.android,push:expired?'expired':!sender?'unconfigured':!registration?'unregistered':
             error?'delayed':'registered', lastPush:row.registration===registration?row.last_push:null})
     }
-    return {matches:p=>p.startsWith(path+'/'), handle, signal,
+    return {matches:p=>p.startsWith(path+'/'), handle, signal, attachSender(next){sender??=next},
         close(){closed=true;clearTimeout(timer)}}
 }

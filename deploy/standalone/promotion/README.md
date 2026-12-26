@@ -146,4 +146,10 @@ python3 -Bu scripts/sync-daily-operations.py "$GET2WORK_ROOT" --origin "$MYOS_OR
 1. 在独立 Firebase 项目注册 Android 包 `studio.myos.promotion.preview`，开启 Firebase Cloud Messaging API HTTP v1。客户端需要 Google Play 服务。只为发送身份分配 `cloudmessaging.messages.create`。服务端与 Android 配置必须属于同一项目。
 2. 在仓库、制品与备份范围之外的私有目录中运行 `node /path/to/promotion/scripts/prepare-fcm.mjs google-services.json service-account.json promotion-fcm.json`。脚本只接受文件路径，独占创建权限为 0600 的新文件。生产密钥只允许 MyOS 服务读取，禁止放入发布包、日志、前端、聊天或源码。轮换时改用新文件名。
 3. 配置 MyOS 进程环境变量 `MYOS_FCM_FILE` 指向该文件的绝对路径，重启服务。客户端从经过授权的响应中读取 Firebase 安卓公开标识。私钥和服务账号信息只留在服务器。
-4. 首次登录并添加主屏后，检查手机是否显示自动跟随。用自然产生的下一笔采集核对主屏时间，锁屏、重启和停网恢复后再次核验。仅凭 FCM 接受消息无法确认手机收到。移除变量并重启可停发推送，原有网页与 V16 接口仍可使用。
+4. 首次登录并添加主屏后，检查手机是否显示自动跟随。用自然产生的下一笔采集核对主屏时间，锁屏、重启和停网恢复后再次核验。仅凭 FCM 接受消息无法确认手机收到。未配置托管身份时移除变量并重启可停发推送，原有网页与 V16 接口仍可使用。
+
+### 受限发布通道的生产身份
+
+没有显式配置文件时，正式域名的运行进程只接受事先审核并锁定 SHA-256 摘要的单份配置。原文仅含随机 32 字节 nonce 的十六进制字符串与 Android 公开配置 android（appId、senderId、apiKey）。原文保存在发布者私有目录，切勿提交。通过受信 HTTPS 代理向组件的 `/configure` 路径提交该 JSON 原文，不附带 Cookie、Origin 或查询参数。其他内容均被拒绝。
+
+首次匹配时在数据库同级的私有目录 `.widget-fcm` 中生成 RSA 私钥和两年期证书，需要 OpenSSL 1.1.1 或更新版本。目录权限 0700，凭据文件 0600，独占创建，部署时保留。禁止公开、归档到制品或随数据库导出。只把返回的 X.509 公钥证书上传给对应的 Google 服务账号。再次提交相同原文可检查证书和 FCM validate_only 结果，不能更改身份或触发实际投递。到期前由管理员轮换。可优先指定 MYOS_FCM_FILE 切换身份，配置为 /dev/null 并重启可停用托管发送，必要时在 Google 端撤销公钥。

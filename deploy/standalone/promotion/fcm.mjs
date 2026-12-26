@@ -27,30 +27,35 @@ export function fcmSender(file, transport=fetch, now=Date.now) {
             const assertion=body+'.'+sign('sha256',Buffer.from(body),key).toString('base64url')
             const r=await transport(oauth,{method:'POST',redirect:'error',signal:AbortSignal.timeout(8000),
                 body:new URLSearchParams({grant_type:'urn:ietf:params:oauth:grant-type:jwt-bearer',assertion})})
-            if(!r.ok)throw Error()
+            if(!r.ok)throw Object.assign(Error(),{oauthStatus:r.status})
             const token=await r.json()
             if(!token.access_token)throw Error()
             cached=token.access_token
             expires=t+Math.min(3600,Number(token.expires_in)||0)
             return cached
         }
-        async function send(token){
+        async function submit(token,probe){
             try{
                 const url='https://fcm.googleapis.com/v1/projects/'+project+'/messages:send'
                 const response=await transport(url,{method:'POST',redirect:'error',
                     headers:{authorization:'Bearer '+await access(),'content-type':'application/json'},
                     signal:AbortSignal.timeout(8000),
-                    body:JSON.stringify({message:{token,data:{event:'promotion.updated'},
+                    body:JSON.stringify({...(probe?{validate_only:true}:{}),
+                        message:{...(probe?{topic:'myos_configuration_probe'}:{token}),data:{event:'promotion.updated'},
                         android:{priority:'NORMAL',ttl:'120s',restricted_package_name:'studio.myos.promotion.preview'}}})})
                 const result=await response.json().catch(()=>null)
+                if(probe)return response.ok?'ok':'fcm-'+response.status
                 if(response.ok&&result?.name)return 'ok'
                 if(response.status===401){cached=null;return 'retry'}
                 if(response.status===404 && result?.error?.details?.some(e=>e.errorCode==='UNREGISTERED'))return 'gone'
                 if(response.status===429)return 'quota'
                 return response.status>=500?'retry':'rejected'
-            }catch{return 'retry'}
+            }catch(error){
+                if(probe)return error?.oauthStatus?'oauth-'+error.oauthStatus:cached?'fcm-network':'oauth-network'
+                return 'retry'
+            }
         }
-        return {android:{project,appId,apiKey,senderId},send}
+        return {android:{project,appId,apiKey,senderId},send:token=>submit(token,false),validate:()=>submit(null,true)}
     }catch{
         console.error('Promotion FCM unavailable: invalid or missing credentials file')
         return null
