@@ -31,10 +31,12 @@ test('keeps the reading position when polling replaces card data', { tag: '@scro
   await mockPromotion(page)
   await page.goto('/workbench/promotion/')
   await expect(page.locator('#verificationMessage')).toContainText('手动核验')
+  const unselected = page.locator('[data-channel-view][aria-pressed="false"]')
+  await unselected.focus()
   const max = await page.evaluate(() => document.documentElement.scrollHeight - innerHeight)
   expect(max).toBeGreaterThan(120)
   // A trackpad can stop just outside the old 3px bottom guard.
-  for (const [i, top] of [max - 5, Math.floor(max / 2), max - 4, 0].entries()) {
+  for (const [i, top] of [max - 5, Math.floor(max / 2), max - 4, 0, max - 2].entries()) {
     await page.evaluate(y => window.scrollTo(0, y), top)
     const before = await page.evaluate(() => scrollY)
     const response = page.waitForResponse('**/api/promotion')
@@ -42,26 +44,32 @@ test('keeps the reading position when polling replaces card data', { tag: '@scro
     await (await response).finished()
     await expect(page.locator('#verificationMessage')).toContainText(i % 2 ? '手动核验' : '核验中')
     await expect(page.locator('.promo-total')).toContainText((i + 2) * 2 + ' 点击')
-    expect(Math.abs(await page.evaluate(() => scrollY) - before)).toBeLessThanOrEqual(1)
+    await expect(unselected).toBeFocused()
+    const after = await page.evaluate(() => new Promise<number>(resolve => requestAnimationFrame(() => resolve(scrollY))))
+    expect(Math.abs(after - before)).toBeLessThanOrEqual(1)
   }
 })
 
 test('honors scrolling during a pending refresh and through a retry', { tag: '@scroll' }, async ({ page }) => {
   await mockPromotion(page)
   await page.goto('/workbench/promotion/')
-  await page.locator('[data-channel] summary').click()
+  const summary = page.locator('[data-channel] summary')
+  await summary.click()
+  await summary.focus()
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
+  expect(await page.evaluate(() => scrollY)).toBeGreaterThan(180)
   await page.route('**/api/promotion', async route => {
     await page.evaluate(() => window.scrollTo(0, 180))
     await route.fulfill({ status: 503, json: { error: 'unavailable' } })
   }, { times: 1 })
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
   await expect(page.locator('#operationsStatus')).toContainText('刷新失败')
-  expect(await page.evaluate(() => scrollY)).toBeCloseTo(180, 0)
+  expect(Math.abs(await page.evaluate(() => scrollY) - 180)).toBeLessThanOrEqual(1)
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
   await expect(page.locator('#verificationMessage')).toContainText('核验中')
   await expect(page.locator('details[data-channel]')).toHaveAttribute('open', '')
-  expect(await page.evaluate(() => scrollY)).toBeCloseTo(180, 0)
+  await expect(summary).toBeFocused()
+  expect(Math.abs(await page.evaluate(() => scrollY) - 180)).toBeLessThanOrEqual(1)
 })
 
 test('keeps the bottom visible across merchant refreshes', { tag: '@scroll' }, async ({ page }) => {

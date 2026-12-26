@@ -8,5 +8,6 @@ export default defineConfig({
     { name: 'mobile-chromium', use: { ...devices['iPhone 13'], browserName: 'chromium' } },
     { name: 'webkit', use: { ...devices['Desktop Safari'] }, grep: /@scroll/ },
   ],
-  webServer: { command: 'NEXT_TELEMETRY_DISABLED=1 LIFEOS_BASE_PATH=/workbench NEXT_PUBLIC_LIFEOS_BASE_PATH=/workbench bun run dev --hostname localhost --port 3012', url: 'http://localhost:3012/workbench', reuseExistingServer: false, timeout: 120_000, stdout: 'pipe', stderr: 'pipe' },
+  // Scroll tests intercept the static page and every data request.
+  webServer: process.env.PROMOTION_SCROLL_ONLY === '1' ? undefined : { command: 'NEXT_TELEMETRY_DISABLED=1 LIFEOS_BASE_PATH=/workbench NEXT_PUBLIC_LIFEOS_BASE_PATH=/workbench bun run dev --hostname localhost --port 3012', url: 'http://localhost:3012/workbench', reuseExistingServer: false, timeout: 120_000, stdout: 'pipe', stderr: 'pipe' },
 })

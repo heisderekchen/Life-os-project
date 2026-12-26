@@ -1592,6 +1592,11 @@ function updateSections(container,html) {
 
 function renderPromotion() {
     const restore=captureScroll();
+    paintPromotion();
+    restore();
+}
+
+function paintPromotion() {
     const plans=['fast','standard'].map(id=>({id,state:'来源未接入',step:0,passed:[],last:'暂无',evidence:[],
         ...specs[id],...board.flows.find(f=>f.id===id)}));
     for (const plan of plans) {
@@ -1612,13 +1617,15 @@ function renderPromotion() {
     const expandedSteps=detail.querySelector('details[data-steps][open]')?.dataset.steps===channel;
     const focus=document.activeElement?.dataset.channelView;
     const controlFocus=document.activeElement?.dataset.control;
+    const summaryFocus=detail.contains(document.activeElement) && document.activeElement.matches('summary')
+        ? (document.activeElement.closest('[data-steps]') ? '[data-steps]' : '[data-channel]') : null;
     updateSections(overview,`<div class="promo-total"><strong>今日预算 ${totals.budget==null?'待设置':yuan(totals.budget)}</strong>
         <span>已花 <b>${yuan(totals.spent)}</b></span>
         <span class="${totals.remaining<0?'promo-over':''}">${totals.remaining<0?'超出':'剩余'} <b>${yuan(totals.remaining<0?-totals.remaining:totals.remaining)}</b></span>
         <span>${qty(totals.clicks)} 点击 · ${qty(totals.views)} 曝光</span></div>
         ${plans.map(plan=>promotionCard(plan,plans[0].last!==plans[1].last,savedRows?.[plan.id],board.fastChange)).join('')}`);
     if (controlFocus) overview.querySelector('[data-control="'+controlFocus+'"]')?.focus({preventScroll:true});
-    if (focus) overview.querySelector('[aria-pressed="true"]')?.focus({preventScroll:true});
+    if (focus) overview.querySelector('[data-channel-view="'+focus+'"]')?.focus({preventScroll:true});
     updateSections(detail,`
         <section>
             <h3>${row.title}</h3>
@@ -1640,7 +1647,7 @@ function renderPromotion() {
             ${row.evidence.map(e=>'<p>'+esc(e)+'</p>').join('') || '<p>暂无可核验记录</p>'}</details>
             ${(row.prior || []).map(p=>'<p>历史待核 · '+esc(p.day)+' · '+esc(p.issue)+'</p>').join('')}
         </section>`);
-    restore();
+    if(summaryFocus) detail.querySelector(summaryFocus+' summary')?.focus({preventScroll:true});
 }
 
 function clearContent() {
@@ -1663,9 +1670,13 @@ function captureScroll() {
     const root=document.scrollingElement;
     if(!root) return ()=>{};
     const top=root.scrollTop;
-    const pinned=top>0 && root.scrollHeight-root.clientHeight-top<=3;
+    const max=root.scrollHeight-root.clientHeight;
+    // Allow subpixel rounding at the bottom, but leave Safari overscroll alone.
+    if(top<0 || top>max+1) return ()=>{};
+    const pinned=top>0 && max-top<=3;
     return () => {
-        const target=pinned ? root.scrollHeight-root.clientHeight : top;
+        const nextMax=root.scrollHeight-root.clientHeight;
+        const target=pinned && nextMax!==max ? nextMax : top;
         if(root.scrollTop!==target) root.scrollTop=target;
     };
 }
@@ -1759,7 +1770,7 @@ async function load(byClick=false) {
         if (board?.day!==beijingDay()) clearContent();
         {
             planReadback='offline';
-            if(board) {draft.update(board.plan);renderPromotion()}
+            if(board) {draft.update(board.plan);paintPromotion()}
             verifySchedule.textContent='';
             verificationBar.dataset.warning=true;
             verifyMessage.textContent='暂时无法确认核验状态';

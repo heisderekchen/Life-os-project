@@ -59,7 +59,7 @@ jobs:
           fi
           bunx playwright install --with-deps chromium webkit
       - name: Verify promotion scroll position during refresh
-        run: bunx playwright test --config=playwright.happyspa.config.ts --grep @scroll
+        run: PROMOTION_SCROLL_ONLY=1 bunx playwright test --config=playwright.happyspa.config.ts --grep @scroll
       - name: Verify mobile task list height, scrolling, and desktop labels
         run: bunx playwright test --config=playwright.mobile.config.ts e2e/mobile-task-queue.spec.ts
       - name: Upload mobile viewport screenshots
