@@ -55,7 +55,14 @@ export function widgetDevice(db, base, snapshot, sender, now = Date.now) {
             if(queued){queued=false;signal()}
         }
     }
-    function signal(){ void deliver().catch(()=>{}) }
+    let lastSignal=null, lastRead=null
+    function signal(){ lastSignal=now(); void deliver().catch(()=>{}) }
+    function status(){
+        const row=current()
+        return {linked:!!row,registered:!!row?.registration,lastSignal,
+            lastRead:row && lastRead?.digest===row.digest?lastRead.time:null,
+            lastAccepted:row?.last_push??null,error:row?.last_error??null}
+    }
     async function handle(request, principal, secure, sameOrigin){
         const url=new URL(request.url)
         if(!secure || url.search || request.method!=='POST' ||
@@ -102,10 +109,11 @@ export function widgetDevice(db, base, snapshot, sender, now = Date.now) {
         if(!result.ok)return json({error:'Unavailable'},503)
         const value=await result.json()
         if(current()?.digest!==row.digest)return denied()
+        lastRead={digest:row.digest,time:now()}
         const error=row.registration===registration?row.last_error:null
         return json({snapshot:value,android:sender?.android,push:expired?'expired':!sender?'unconfigured':!registration?'unregistered':
-            error?'delayed':'registered', lastPush:row.registration===registration?row.last_push:null})
+            error||sender.ready===false?'delayed':'registered', lastPush:row.registration===registration?row.last_push:null})
     }
-    return {matches:p=>p.startsWith(path+'/'), handle, signal, attachSender(next){sender??=next},
+    return {matches:p=>p.startsWith(path+'/'), handle, signal, status, attachSender(next){sender??=next},
         close(){closed=true;clearTimeout(timer)}}
 }
