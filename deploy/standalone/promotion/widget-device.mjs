@@ -19,6 +19,11 @@ export function widgetDevice(db, base, snapshot, sender, now = Date.now) {
         WHERE a.enabled=1 AND a.legacy_owner=1 AND d.expires>?`)
     function current(){ return active.get(now()) }
     let running=false, queued=false, closed=false, timer, failures=0
+    function resetRetry(){
+        clearTimeout(timer)
+        timer=null
+        failures=0
+    }
     function defer(ms){
         if(!closed && !timer) timer=setTimeout(()=>{timer=null; signal()},ms).unref()
     }
@@ -30,8 +35,11 @@ export function widgetDevice(db, base, snapshot, sender, now = Date.now) {
         running=true
         const {digest:key,registration}=target
         try{
-            const result=await sender.send(registration)
+            let result
+            try{result=await sender.send(registration)}catch{result='retry'}
             if(closed)return
+            const latest=current()
+            if(latest?.digest!==key || latest.registration!==registration)return
             const success=result==='ok'
             db.prepare(`UPDATE promotion_widget_device SET
                 last_error=?,
@@ -60,6 +68,7 @@ export function widgetDevice(db, base, snapshot, sender, now = Date.now) {
             db.prepare(`INSERT OR REPLACE INTO promotion_widget_device
                 (singleton,account_id,version,digest,expires) VALUES (1,?,?,?,?)`)
                 .run(principal.accountId,principal.sessionVersion,digest(token),now()+45*day)
+            resetRetry()
             return json({token})
         }
         if(operation==='/revoke' && sameOrigin && auth===null && principal?.type==='account' && principal.legacyOwner){
@@ -81,6 +90,7 @@ export function widgetDevice(db, base, snapshot, sender, now = Date.now) {
             (body.registration!=null&&!validRegistration(body.registration)))return json({error:'Invalid request'},400)
         const expired=row.last_error==='gone' && row.registration===body.registration
         const registration=expired?row.registration:body.registration??null
+        if(row.registration!==registration)resetRetry()
         if(row.registration!==registration || row.expires<now()+44*day){
             db.prepare(`UPDATE promotion_widget_device SET expires=?,
                 last_error=CASE WHEN registration IS ? THEN last_error ELSE NULL END,

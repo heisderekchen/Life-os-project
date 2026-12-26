@@ -143,3 +143,14 @@ test('no network when disabled, concurrent changes yield one follow-up and old r
     device.signal();await tick()
     assert.equal(seen.length,2)
 })
+test('sender exceptions degrade status and never suppress a new registration',async t=>{
+    let sends=0
+    const {post,link,device}=fixture(t,{send:async()=>{if(++sends===1)throw new Error('offline');return 'ok'}})
+    const key=await link()
+    await post('snapshot',key,{registration})
+    device.signal();await tick()
+    assert.equal((await (await post('snapshot',key,{registration})).json()).push,'delayed')
+    await post('snapshot',key,{registration:registration+'new'})
+    device.signal();await tick()
+    assert.equal(sends,2)
+})
