@@ -134,3 +134,16 @@ python3 -Bu scripts/sync-daily-operations.py "$GET2WORK_ROOT" --origin "$MYOS_OR
 - 网页只展示最近核验、下一次预计时间和后台连接状态。「立即核验」与定时核验共用同一请求，进行中或发起后 45 秒内去重。手动发起新一轮后从该轮开始重新计时。多个页面、采集进程同时请求时只允许一个进程认领。
 - 空闲时每 30 秒更新一次心跳，超过 90 秒未收到心跳会隐藏下次预计时间。采集中按 150 秒超时处理。两项计划都读到本轮的新状态与花费才更新看板。失败或超时保留上次记录。读取成功只代表取得数据，投放授权、暂停和恢复仍需独立证据。
 - `--watch` 仅响应手动请求，`--refresh` 只主动读取一次。两者与 `--background` 互斥。正常运行只需一个 `--background` 进程。
+
+## 安卓主屏组件 V17
+
+一个工作台所有者账号可绑定一台手机。通过同源 HTTPS、账号密码会话和 JSON POST 请求 `/workbench/api/promotion/widget/link`。新绑定替换旧设备。客户端在 Android Keystore 保护下保存随机凭证，服务端只保留摘要。设备通过 `Authorization: Widget <凭证>` 请求固定的 `/widget/snapshot`，没有渠道控制、历史明细、账号或写入权限。只有首个绑定请求使用网页登录凭证。设备授权有效期为 45 天，正常同步时每天自动续期。账号停用、移除所有者身份或更改会话版本即失效。可用设备凭证或同源所有者账号会话 POST `/workbench/api/promotion/widget/revoke` 撤销。
+
+仅采集写入成功后发送普通优先级 FCM 数据消息，内容固定为 `promotion.updated` 事件。手机回源读取最新摘要。未配置推送时返回 `unconfigured`，保留定时补读。发送失败后退避，收到 UNREGISTERED 后等待手机换新令牌。后台限制和网络抖动可能合并多次更新。
+
+### 首次配置与轮换
+
+1. 在独立 Firebase 项目注册 Android 包 `studio.myos.promotion.preview`，开启 Firebase Cloud Messaging API HTTP v1。客户端需要 Google Play 服务。只为发送身份分配 `cloudmessaging.messages.create`。服务端与 Android 配置必须属于同一项目。
+2. 在仓库、制品与备份范围之外的私有目录中运行 `node /path/to/promotion/scripts/prepare-fcm.mjs google-services.json service-account.json promotion-fcm.json`。脚本只接受文件路径，独占创建权限为 0600 的新文件。生产密钥只允许 MyOS 服务读取，禁止放入发布包、日志、前端、聊天或源码。轮换时改用新文件名。
+3. 配置 MyOS 进程环境变量 `MYOS_FCM_FILE` 指向该文件的绝对路径，重启服务。客户端从经过授权的响应中读取 Firebase 安卓公开标识。私钥和服务账号信息只留在服务器。
+4. 首次登录并添加主屏后，检查手机是否显示自动跟随。用自然产生的下一笔采集核对主屏时间，锁屏、重启和停网恢复后再次核验。仅凭 FCM 接受消息无法确认手机收到。移除变量并重启可停发推送，原有网页与 V16 接口仍可使用。

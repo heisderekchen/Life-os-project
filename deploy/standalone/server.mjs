@@ -1,3 +1,5 @@
+import { widgetDevice } from './promotion/widget-device.mjs'
+import { fcmSender } from './promotion/fcm.mjs'
 import { promotionModule } from './promotion/gateway.mjs'
 import { createFashionRouter } from './fashion/router.mjs'
 import { createServer, request as httpRequest } from 'node:http'
@@ -466,6 +468,9 @@ async function handlePlatformRequest(req, res, requestUrl, principal) {
 }
 
 const promotions = promotionModule(join(dirname(DB_PATH), 'promotion.db'), BASE_PATH, process.env)
+const widget = widgetDevice(sqlite, BASE_PATH, username => promotions.handle(
+  new Request(PUBLIC_ORIGIN + BASE_PATH + '/api/promotion?widget=1'), { username }, true, false
+), fcmSender(process.env.MYOS_FCM_FILE))
 const handleFashion = createFashionRouter({
   dataDir: join(dirname(DB_PATH), 'fashion-workbench'),
   deepseekRelay: process.env.FASHION_DEEPSEEK_RELAY || 'https://happyspa.dev/fashion-source/deepseek',
@@ -503,6 +508,12 @@ async function handleHttpRequest(req, res) {
   try { principal = await resolvePrincipal(env, cookie(req)) } catch { principal = null }
   const moduleAuth = moduleAuthForPrincipal(principal)
 
+  if (widget.matches(pathname)) {
+    const result = await widget.handle(await toWebRequest(req, requestUrl), principal,
+      forwardedSecure(req), mutationRequestAllowed(req))
+    return sendWebResponse(res, result)
+  }
+
   if (promotions.matches(pathname)) {
     const request = await toWebRequest(req, requestUrl)
     const watch = req.method === 'GET' && requestUrl.searchParams.has('watchAfter') ? new AbortController() : null
@@ -511,6 +522,8 @@ async function handleHttpRequest(req, res) {
     try {
       const response = await promotions.handle(watch ? new Request(request,{signal:watch.signal}) : request, moduleAuth,
         forwardedSecure(req), mutationRequestAllowed(req), principal?.type === 'account')
+      if (response.ok && pathname === BASE_PATH + '/api/promotion/sync' &&
+          req.method === 'POST' && !requestUrl.searchParams.get('task')) widget.signal()
       if (!res.destroyed) return sendWebResponse(res, response, { 'cache-control': 'no-store' })
       return
     } finally {
@@ -633,5 +646,5 @@ server.listen(PORT, LISTEN_HOST)
 if (RECURRENCE_ENABLED) {
   setInterval(() => { processLifeOsRecurringTasks(env).catch(error => console.error('Life OS recurrence runner failed', error?.message || 'unknown')) }, 60_000).unref()
 }
-process.on('SIGTERM', () => { server.close(); next.kill('SIGTERM'); promotions.close(); sqlite.close() })
-process.on('SIGINT', () => { server.close(); next.kill('SIGINT'); promotions.close(); sqlite.close() })
+process.on('SIGTERM', () => { server.close(); next.kill('SIGTERM'); widget.close(); promotions.close(); sqlite.close() })
+process.on('SIGINT', () => { server.close(); next.kill('SIGINT'); widget.close(); promotions.close(); sqlite.close() })
