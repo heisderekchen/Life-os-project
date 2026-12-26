@@ -417,7 +417,7 @@ function mountProgress(slot,button,edit) {
         try {await load()} finally {recheck.disabled=false;recheck.textContent='重新检查'}
     };
     return {draw,tick(){if(board && new Date().getUTCMinutes()!==lastMinute%60){
-        const restore=keepBottom();
+        const restore=captureScroll();
         draw();
         restore();
     }},remove(){panel.remove()}};
@@ -1230,7 +1230,7 @@ function showVerification() {
     verifyLabel.textContent = sending ? '提交中…' : inProgress() ? '核验中…' : '立即核验';
     const countdown = !sending && !inProgress() && cooldown ? cooldown+'s' : '';
     if(verifyCountdown.textContent!==countdown){
-        const restore=keepBottom();
+        const restore=captureScroll();
         verifyCountdown.textContent=countdown;
         restore();
     }
@@ -1575,7 +1575,23 @@ overview.onclick=event=>{
     channel=id;
     renderPromotion();
 };
+// The overview and detail have fixed, ordered sections. Build off-screen and
+// keep unchanged sections mounted. Emptying the live overview in WebKit can
+// clamp the document scroll position to zero even when its final height is unchanged.
+function updateSections(container,html) {
+    const template=document.createElement('template');
+    template.innerHTML=html;
+    const sections=Array.from(template.content.children);
+    sections.forEach((next,index)=>{
+        const current=container.children[index];
+        if(!current) container.append(next);
+        else if(!current.isEqualNode(next)) current.replaceWith(next);
+    });
+    while(container.children.length>sections.length) container.lastElementChild.remove();
+}
+
 function renderPromotion() {
+    const restore=captureScroll();
     const plans=['fast','standard'].map(id=>({id,state:'来源未接入',step:0,passed:[],last:'暂无',evidence:[],
         ...specs[id],...board.flows.find(f=>f.id===id)}));
     for (const plan of plans) {
@@ -1596,14 +1612,14 @@ function renderPromotion() {
     const expandedSteps=detail.querySelector('details[data-steps][open]')?.dataset.steps===channel;
     const focus=document.activeElement?.dataset.channelView;
     const controlFocus=document.activeElement?.dataset.control;
-    overview.innerHTML=`<div class="promo-total"><strong>今日预算 ${totals.budget==null?'待设置':yuan(totals.budget)}</strong>
+    updateSections(overview,`<div class="promo-total"><strong>今日预算 ${totals.budget==null?'待设置':yuan(totals.budget)}</strong>
         <span>已花 <b>${yuan(totals.spent)}</b></span>
         <span class="${totals.remaining<0?'promo-over':''}">${totals.remaining<0?'超出':'剩余'} <b>${yuan(totals.remaining<0?-totals.remaining:totals.remaining)}</b></span>
         <span>${qty(totals.clicks)} 点击 · ${qty(totals.views)} 曝光</span></div>
-        ${plans.map(plan=>promotionCard(plan,plans[0].last!==plans[1].last,savedRows?.[plan.id],board.fastChange)).join('')}`;
+        ${plans.map(plan=>promotionCard(plan,plans[0].last!==plans[1].last,savedRows?.[plan.id],board.fastChange)).join('')}`);
     if (controlFocus) overview.querySelector('[data-control="'+controlFocus+'"]')?.focus({preventScroll:true});
     if (focus) overview.querySelector('[aria-pressed="true"]')?.focus({preventScroll:true});
-    detail.innerHTML = `
+    updateSections(detail,`
         <section>
             <h3>${row.title}</h3>
             <details data-steps="${channel}" ${expandedSteps?'open':''}><summary>核验步骤 · ${row.passed.length}/${row.steps.length}</summary>
@@ -1623,7 +1639,8 @@ function renderPromotion() {
             <p>平台限额仅供核对，余额按已保存预算计算。</p>
             ${row.evidence.map(e=>'<p>'+esc(e)+'</p>').join('') || '<p>暂无可核验记录</p>'}</details>
             ${(row.prior || []).map(p=>'<p>历史待核 · '+esc(p.day)+' · '+esc(p.issue)+'</p>').join('')}
-        </section>`;
+        </section>`);
+    restore();
 }
 
 function clearContent() {
@@ -1640,12 +1657,16 @@ function clearContent() {
 }
 
 // Measure immediately before a background repaint, never before awaiting the network.
-// Keep a reader at the bottom only if they have not scrolled away during the request.
-function keepBottom() {
+// Follow a changing bottom only for readers already there. Otherwise restore
+// their offset synchronously, without a delayed scroll that could override input.
+function captureScroll() {
     const root=document.scrollingElement;
-    const pinned=root && root.scrollTop>0 && root.scrollHeight-root.clientHeight-root.scrollTop<=3;
+    if(!root) return ()=>{};
+    const top=root.scrollTop;
+    const pinned=top>0 && root.scrollHeight-root.clientHeight-top<=3;
     return () => {
-        if(pinned) root.scrollTop=root.scrollHeight;
+        const target=pinned ? root.scrollHeight-root.clientHeight : top;
+        if(root.scrollTop!==target) root.scrollTop=target;
     };
 }
 
@@ -1706,7 +1727,7 @@ async function load(byClick=false) {
         const data = await apiRequest(path,{cache:'no-store',signal:controller.signal});
         if (controller !== request) return;
         if (data.day !== beijingDay()) throw Error();
-        const restore=keepBottom();
+        const restore=captureScroll();
         data.fastChange=fastChange(board,data);
         board = data;
         {
@@ -1734,7 +1755,7 @@ async function load(byClick=false) {
             status.textContent='登录已失效或无权访问，请返回工作台重新登录。';
             return;
         }
-        const restore=keepBottom();
+        const restore=captureScroll();
         if (board?.day!==beijingDay()) clearContent();
         {
             planReadback='offline';
