@@ -1673,7 +1673,8 @@ function captureScroll() {
     const max=root.scrollHeight-root.clientHeight;
     // Allow subpixel rounding at the bottom, but leave Safari overscroll alone.
     if(top<0 || top>max+1) return ()=>{};
-    const pinned=top>0 && max-top<=3;
+    // Only follow the bottom within scrollHeight/clientHeight rounding error.
+    const pinned=top>0 && max-top<=1;
     return () => {
         const nextMax=root.scrollHeight-root.clientHeight;
         const target=pinned && nextMax!==max ? nextMax : top;
