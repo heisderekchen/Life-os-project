@@ -504,9 +504,18 @@ async function handleHttpRequest(req, res) {
   const moduleAuth = moduleAuthForPrincipal(principal)
 
   if (promotions.matches(pathname)) {
-    const response = await promotions.handle(await toWebRequest(req, requestUrl), moduleAuth,
-      forwardedSecure(req), mutationRequestAllowed(req), principal?.type === 'account')
-    return sendWebResponse(res, response, { 'cache-control': 'no-store' })
+    const request = await toWebRequest(req, requestUrl)
+    const watch = req.method === 'GET' && requestUrl.searchParams.has('watchAfter') ? new AbortController() : null
+    const cancel = () => watch.abort()
+    if (watch) res.once('close', cancel)
+    try {
+      const response = await promotions.handle(watch ? new Request(request,{signal:watch.signal}) : request, moduleAuth,
+        forwardedSecure(req), mutationRequestAllowed(req), principal?.type === 'account')
+      if (!res.destroyed) return sendWebResponse(res, response, { 'cache-control': 'no-store' })
+      return
+    } finally {
+      if (watch) res.off('close', cancel)
+    }
   }
 
   const directAuthPath = pathname.startsWith('/api/personal-workbench/') ? pathname : null
