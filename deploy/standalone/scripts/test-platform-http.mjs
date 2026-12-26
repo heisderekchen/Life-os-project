@@ -258,6 +258,28 @@ try {
     assert.equal((await promotion(path, bCookie)).status, 403)
     assert.equal((await promotion(path, ownerCookie)).status, 200)
   }
+  // The phone grant survives independently of the browser session, but cannot
+  // authorize a general workbench API or a mutation in promotion.
+  const phone = (op, headers) => fetch(base + '/workbench/api/promotion/widget/' + op, {
+    method: 'POST', headers, body: '{}',
+  })
+  for (const headers of [jsonHeaders, entryHeaders, { ...ownerHeaders, cookie: bCookie },
+    { ...ownerHeaders, origin: 'https://other.invalid' }]) {
+    assert.equal((await phone('link', headers)).status, 403)
+  }
+  const pair = await phone('link', ownerHeaders)
+  assert.equal(pair.status, 200)
+  const grant = (await pair.json()).token
+  const handset = { ...proxyHeaders, 'content-type': 'application/json', authorization: 'Widget ' + grant }
+  const deviceRead = await phone('snapshot', handset)
+  assert.equal(deviceRead.status, 200)
+  assert.equal((await deviceRead.json()).snapshot.widgetVersion, 1)
+  for (const suffix of ['', '?widget=1', '/controller', '/collector', '/sync', '?verify=1', '?control=1']) {
+    const target = base + '/workbench/api/promotion' + suffix
+    assert.equal((await fetch(target, { headers: handset, method: 'POST', body: '{}' })).status, 403)
+  }
+  assert.equal((await phone('revoke', handset)).status, 200)
+  assert.equal((await phone('snapshot', handset)).status, 403)
   const bindingPath = 'api/promotion/collector'
   for (const cookie of [undefined, bCookie, cookieOf(entry)]) {
     assert.equal((await promotion(bindingPath, cookie)).status, 403)
