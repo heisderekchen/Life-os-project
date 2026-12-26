@@ -19,7 +19,7 @@ export function fcmSender(file, transport=fetch, now=Date.now) {
             !email.endsWith('@'+project+'.iam.gserviceaccount.com'))throw Error()
         const key=createPrivateKey(private_key)
         if(key.asymmetricKeyType!=='rsa')throw Error()
-        let cached, expires=0
+        let cached, expires=0, ready=false
         async function access(){
             const t=Math.floor(now()/1000)
             if(cached && expires>t+120)return cached
@@ -55,7 +55,13 @@ export function fcmSender(file, transport=fetch, now=Date.now) {
                 return 'retry'
             }
         }
-        return {android:{project,appId,apiKey,senderId},send:token=>submit(token,false),validate:()=>submit(null,true)}
+        async function attempt(token,probe){
+            const outcome=await submit(token,probe)
+            ready=outcome==='ok'
+            return outcome
+        }
+        return {android:{project,appId,apiKey,senderId},get ready(){return ready},
+            send:token=>attempt(token,false),validate:()=>attempt(null,true)}
     }catch{
         console.error('Promotion FCM unavailable: invalid or missing credentials file')
         return null

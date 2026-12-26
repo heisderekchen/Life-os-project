@@ -512,7 +512,7 @@ async function handleHttpRequest(req, res) {
   const moduleAuth = moduleAuthForPrincipal(principal)
 
   if (managedFCM && pathname === BASE_PATH + '/api/promotion/widget/configure') {
-    const result = await managedFCM.configure(await toWebRequest(req, requestUrl), forwardedSecure(req))
+    const result = await managedFCM.configure(await toWebRequest(req, requestUrl), forwardedSecure(req), widget.status)
     if (result.ok) widget.attachSender(managedFCM.sender)
     return sendWebResponse(res, result)
   }

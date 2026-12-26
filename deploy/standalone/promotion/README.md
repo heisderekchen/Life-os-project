@@ -153,3 +153,9 @@ python3 -Bu scripts/sync-daily-operations.py "$GET2WORK_ROOT" --origin "$MYOS_OR
 没有显式配置文件时，正式域名的运行进程只接受事先审核并锁定 SHA-256 摘要的单份配置。原文仅含随机 32 字节 nonce 的十六进制字符串与 Android 公开配置 android（appId、senderId、apiKey）。原文保存在发布者私有目录，切勿提交。通过受信 HTTPS 代理向组件的 `/configure` 路径提交该 JSON 原文，不附带 Cookie、Origin 或查询参数。其他内容均被拒绝。
 
 首次匹配时在数据库同级的私有目录 `.widget-fcm` 中生成 RSA 私钥和两年期证书，需要 OpenSSL 1.1.1 或更新版本。目录权限 0700，凭据文件 0600，独占创建，部署时保留。禁止公开、归档到制品或随数据库导出。只把返回的 X.509 公钥证书上传给对应的 Google 服务账号。再次提交相同原文可检查证书和 FCM validate_only 结果，不能更改身份或触发实际投递。到期前由管理员轮换。可优先指定 MYOS_FCM_FILE 切换身份，配置为 /dev/null 并重启可停用托管发送，必要时在 Google 端撤销公钥。
+
+### 核对推送链路
+
+只在需要排障时用原配置请求附加 `X-MyOS-Diagnostics: network`。身份验证和配置摘要校验不变。此分支只读取状态和做无投递验证，不创建身份。分别检查 Google 授权端与 FCM 的 IPv4 和 IPv6，用 GitHub API 的 IPv4 路径作 HTTPS 对照。无凭证 HEAD 请求不跟随重定向。HTTP 404 也表示握手已通过，实际授权以 validation 为准。
+
+device 仅包含绑定、令牌登记状态、错误类别与时间戳。lastSignal 为进程收到采集事件的时间，lastAccepted 是 FCM 接受请求的时间，lastRead 只说明手机请求过新快照，无法证明主屏已绘制。进程重启后 lastSignal 和 lastRead 从空开始。服务未验证或发送失败时，客户端继续定时补读。

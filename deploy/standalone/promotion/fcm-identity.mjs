@@ -2,6 +2,7 @@ import {createHash,generateKeyPairSync,timingSafeEqual,X509Certificate} from 'no
 import {execFileSync} from 'node:child_process'
 import {existsSync,linkSync,mkdirSync,readFileSync,unlinkSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
+import {checkFCMNetwork} from './fcm-network.mjs'
 import {fcmSender} from './fcm.mjs'
 import {json} from './src/app/response.mjs'
 
@@ -31,7 +32,7 @@ export function managedIdentity(dataDir, commitment=pinned, transport=fetch) {
             private_key:pem,cert,android}),{flag:'wx',mode:0o600})
         try {linkSync(tmp,file)} finally {unlinkSync(tmp)}
     }
-    async function configure(req,secure) {
+    async function configure(req,secure,status=()=>({})) {
         const deny=()=>json({error:'Forbidden'},403)
         if(!secure || req.method!=='POST' || new URL(req.url).search ||
            req.headers.has('origin') || req.headers.has('cookie') ||
@@ -39,6 +40,10 @@ export function managedIdentity(dataDir, commitment=pinned, transport=fetch) {
         const buf=Buffer.from(await req.arrayBuffer())
         if(buf.length>1024 || !timingSafeEqual(createHash('sha256').update(buf).digest(),Buffer.from(commitment,'hex')))return deny()
         try {
+            if(req.headers.get('x-myos-diagnostics')==='network'){
+                const [network,validation]=await Promise.all([checkFCMNetwork(),sender?.validate()])
+                return json({network,validation:validation??'unconfigured',device:status()})
+            }
             if(!existsSync(file))initialize(JSON.parse(buf).android)
             sender??=fcmSender(file,transport)
             if(!sender)throw Error()
