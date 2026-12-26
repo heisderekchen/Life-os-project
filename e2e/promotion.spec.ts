@@ -2,14 +2,14 @@ import { expect, test, type Page } from '@playwright/test'
 import { resolve } from 'node:path'
 
 const assets = resolve('deploy/standalone/promotion/public')
-async function mockPromotion(page: Page) {
+async function mockPromotion(page: Page, now?: number) {
   await page.route('**/workbench/promotion/*', route => {
     const file = new URL(route.request().url()).pathname.split('/').pop() || 'index.html'
     return route.fulfill({ path: resolve(assets, file) })
   })
   let reads = 0
   await page.route('**/api/promotion', route => {
-    const capturedAt = Date.now()
+    const capturedAt = now ?? Date.now()
     const [day, time] = new Date(capturedAt + 28800000).toISOString().split('T')
     const row = { fen: 10000, windows: [{ start: '00:00', end: '24:00', fen: 10000 }] }
     const running = ++reads % 2 === 0
@@ -26,10 +26,19 @@ async function mockPromotion(page: Page) {
   })
 }
 
+// Drive the real poll timer explicitly so a slow CI runner cannot insert
+// another refresh between the response and the scroll/focus assertions.
+async function openScrollFixture(page: Page) {
+  const now = Date.parse('2026-12-26T14:00:00+08:00')
+  await page.clock.install({ time: now - 60_000 })
+  await page.clock.pauseAt(now)
+  await mockPromotion(page, now)
+  await page.goto('/workbench/promotion/')
+}
+
 test('keeps the reading position when polling replaces card data', { tag: '@scroll' }, async ({ page, isMobile }) => {
   if (!isMobile) await page.setViewportSize({ width: 844, height: 940 })
-  await mockPromotion(page)
-  await page.goto('/workbench/promotion/')
+  await openScrollFixture(page)
   await expect(page.locator('#verificationMessage')).toContainText('手动核验')
   const unselected = page.locator('[data-channel-view][aria-pressed="false"]')
   await unselected.focus()
@@ -40,19 +49,19 @@ test('keeps the reading position when polling replaces card data', { tag: '@scro
     await page.evaluate(y => window.scrollTo(0, y), top)
     const before = await page.evaluate(() => scrollY)
     const response = page.waitForResponse('**/api/promotion')
-    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    // First poll at 30s, then every 3s while checking and on 30s boundaries otherwise.
+    await page.clock.runFor(i === 0 ? 30_000 : i % 2 ? 3_000 : 27_000)
     await (await response).finished()
     await expect(page.locator('#verificationMessage')).toContainText(i % 2 ? '手动核验' : '核验中')
     await expect(page.locator('.promo-total')).toContainText((i + 2) * 2 + ' 点击')
     await expect(unselected).toBeFocused()
-    const after = await page.evaluate(() => new Promise<number>(resolve => requestAnimationFrame(() => resolve(scrollY))))
+    const after = await page.evaluate(() => scrollY)
     expect(Math.abs(after - before)).toBeLessThanOrEqual(1)
   }
 })
 
 test('honors scrolling during a pending refresh and through a retry', { tag: '@scroll' }, async ({ page }) => {
-  await mockPromotion(page)
-  await page.goto('/workbench/promotion/')
+  await openScrollFixture(page)
   const summary = page.locator('[data-channel] summary')
   await summary.click()
   await summary.focus()
@@ -73,8 +82,7 @@ test('honors scrolling during a pending refresh and through a retry', { tag: '@s
 })
 
 test('keeps the bottom visible across merchant refreshes', { tag: '@scroll' }, async ({ page }) => {
-  await mockPromotion(page)
-  await page.goto('/workbench/promotion/')
+  await openScrollFixture(page)
   await page.locator('[data-channel] summary').click()
   await expect(page.locator('details[data-channel]')).toHaveAttribute('open', '')
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
