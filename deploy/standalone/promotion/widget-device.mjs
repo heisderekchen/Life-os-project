@@ -36,7 +36,11 @@ export function widgetDevice(db, base, snapshot, sender, now = Date.now) {
         const {digest:key,registration}=target
         try{
             let result
-            try{result=await sender.send(registration)}catch{result='retry'}
+            const stillActive=()=>{
+                const latest=current()
+                return !closed && latest?.digest===key && latest.registration===registration
+            }
+            try{result=await sender.send(registration,stillActive)}catch{result='retry'}
             if(closed)return
             const latest=current()
             if(latest?.digest!==key || latest.registration!==registration)return

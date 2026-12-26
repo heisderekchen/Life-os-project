@@ -1,3 +1,4 @@
+import { delivery } from './promotion/fcm-delivery.mjs'
 import { widgetDevice } from './promotion/widget-device.mjs'
 import { managedIdentity } from './promotion/fcm-identity.mjs'
 import { fcmSender } from './promotion/fcm.mjs'
@@ -469,8 +470,9 @@ async function handlePlatformRequest(req, res, requestUrl, principal) {
 }
 
 const promotions = promotionModule(join(dirname(DB_PATH), 'promotion.db'), BASE_PATH, process.env)
-const managedFCM = PUBLIC_ORIGIN === 'https://happyspa.studio' && !process.env.MYOS_FCM_FILE
-  ? managedIdentity(dirname(DB_PATH)) : null
+const deliveryChannel = PUBLIC_ORIGIN === 'https://happyspa.studio' && !process.env.MYOS_FCM_FILE
+  ? delivery('b0a8c09be3714748760796d1b499d84160afbce2d4b13357927d183766600809') : null
+const managedFCM = deliveryChannel ? managedIdentity(dirname(DB_PATH),undefined,fetch,deliveryChannel) : null
 const widget = widgetDevice(sqlite, BASE_PATH, username => promotions.handle(
   new Request(PUBLIC_ORIGIN + BASE_PATH + '/api/promotion?widget=1'), { username }, true, false
 ), managedFCM?.sender ?? fcmSender(process.env.MYOS_FCM_FILE))
@@ -504,6 +506,17 @@ async function handleHttpRequest(req, res) {
   const pathname = requestUrl.pathname
   if (await handleFashion(req, res)) return
   if (pathname === '/internal/health') return json(res, 200, { ok: true, recurrenceEnabled: RECURRENCE_ENABLED })
+
+  if (deliveryChannel && pathname === BASE_PATH + '/api/promotion/widget/delivery') {
+    const abort = new AbortController()
+    const cancel = () => abort.abort()
+    res.once('close', cancel)
+    try {
+      const result = await deliveryChannel.handle(await toWebRequest(req, requestUrl), forwardedSecure(req), abort.signal)
+      if (!res.destroyed) return sendWebResponse(res, result)
+      return
+    } finally { res.off('close', cancel) }
+  }
 
   // Authority is always re-resolved from SQLite so disable, grant revocation
   // and password change (session_version) invalidate immediately.
@@ -654,5 +667,5 @@ server.listen(PORT, LISTEN_HOST)
 if (RECURRENCE_ENABLED) {
   setInterval(() => { processLifeOsRecurringTasks(env).catch(error => console.error('Life OS recurrence runner failed', error?.message || 'unknown')) }, 60_000).unref()
 }
-process.on('SIGTERM', () => { server.close(); next.kill('SIGTERM'); widget.close(); promotions.close(); sqlite.close() })
-process.on('SIGINT', () => { server.close(); next.kill('SIGINT'); widget.close(); promotions.close(); sqlite.close() })
+process.on('SIGTERM', () => { server.close(); next.kill('SIGTERM'); widget.close(); deliveryChannel?.close(); promotions.close(); sqlite.close() })
+process.on('SIGINT', () => { server.close(); next.kill('SIGINT'); widget.close(); deliveryChannel?.close(); promotions.close(); sqlite.close() })

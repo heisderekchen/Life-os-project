@@ -159,3 +159,9 @@ python3 -Bu scripts/sync-daily-operations.py "$GET2WORK_ROOT" --origin "$MYOS_OR
 只在需要排障时用原配置请求附加 `X-MyOS-Diagnostics: network`。身份验证和配置摘要校验不变。此分支只读取状态和做无投递验证，不创建身份。分别检查 Google 授权端与 FCM 的 IPv4 和 IPv6，用 GitHub API 的 IPv4 路径作 HTTPS 对照。无凭证 HEAD 请求不跟随重定向。HTTP 404 也表示握手已通过，实际授权以 validation 为准。
 
 device 仅包含绑定、令牌登记状态、错误类别与时间戳。lastSignal 为进程收到采集事件的时间，lastAccepted 是 FCM 接受请求的时间，lastRead 只说明手机请求过新快照，无法证明主屏已绘制。进程重启后 lastSignal 和 lastRead 从空开始。服务未验证或发送失败时，客户端继续定时补读。
+
+### 可选的 FCM 发送进程
+
+生产机无法连接 Google 时，可由受信任的专用进程通过 HTTPS 等待新采集信号。服务端不向任意 URL 转发，进程不能读取投放报表，也不能修改计划。设备授权、配置原文和发送进程使用三套独立凭证。只有发送进程持有的随机 32 字节凭证可等待消息，服务端只校验其 SHA-256。轮换时先停用原进程，替换摘要并部署，再单独注入新凭证。禁止在源码、日志和应用包中保存密钥。
+
+发送端实现位于 scripts/fcm-dispatch.mjs。收到采集后，MyOS 只交付短期签名断言和目标令牌，由发送进程在内存中向 Google 换取仅可用来发送 FCM 的访问令牌。长效私钥始终保留在 MyOS。配置验证只下发 validate_only 测试，不带手机令牌。回执有时限，仅允许领取者通过专用凭证确认一次。未连接发送进程时保持原先的直接发送逻辑。检查 delivery.lastSeen、lastResult 及 device.lastAccepted，不能据此认定手机已刷新。发布 MyOS 本身不会创建或启动外部服务。
