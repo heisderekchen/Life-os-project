@@ -1,3 +1,4 @@
+import { widgetWatch, widgetSnapshot } from './src/widget-watch.mjs'
 import { redemptionIdentity, startRedemptions } from './src/redemptions.mjs'
 import { DatabaseSync } from 'node:sqlite'
 import { readFileSync } from 'node:fs'
@@ -19,6 +20,7 @@ export function openStore(file) {
 const assets=new Map([['','text/html'],['daily-operations.css','text/css'],['daily-operations.js','text/javascript']])
 const denied=()=>json({error:'Forbidden'},403)
 export function promotionModule(file,base,settings) {
+    const watch=widgetWatch()
     let sqlite, adapter
     const page=base+'/promotion/', api=base+'/api/promotion'
     const distinct = token => token && ![settings.PROMOTION_REDEMPTIONS_TOKEN,settings.HAPPYSPA_BENCH_OUTBOX_TOKEN,settings.AUTH_SECRET,
@@ -44,7 +46,7 @@ export function promotionModule(file,base,settings) {
     if(redemptionKey)env.reservedKeys.push(redemptionKey)
     return {
         matches:path=>path===api+'/redemptions-key'||path.startsWith(page)||path===api||path===api+'/sync'||path===api+'/collector'||path===api+'/controller',
-        close:()=>{stopRedemptions();sqlite?.close()},
+        close:()=>{watch.signal(false);stopRedemptions();sqlite?.close()},
         async handle(request,owner,secure,allowWrite,accountSession=false) {
             const url=new URL(request.url), path=url.pathname
             if(!secure)return denied()
@@ -57,7 +59,9 @@ export function promotionModule(file,base,settings) {
                 // A session or outbox token cannot substitute for a collector/control credential.
                 if(request.headers.has('origin') || request.headers.has('cookie') ||
                     !/^application\/json(?:\s*;|$)/i.test(request.headers.get('content-type')||''))return denied()
-                return syncOperations(request,env,businessDay())
+                const saved=await syncOperations(request,env,businessDay())
+                if(saved.ok && !url.searchParams.get('task'))watch.signal()
+                return saved
             }
             if(!owner || request.headers.has('authorization'))return denied()
             if(path===api+'/collector'||path===api+'/controller'){
@@ -66,7 +70,16 @@ export function promotionModule(file,base,settings) {
             }
             if(path===api){
                 if(request.method!=='GET' && !allowWrite)return denied()
-                return dailyOperations(request,env,url,businessDay(),owner.username)
+                if(request.method==='GET' && url.searchParams.has('watchAfter')){
+                    const after=url.searchParams.get('watchAfter')
+                    if(!/^(0|[1-9]\d{0,14})$/.test(after))return json({error:'Invalid cursor'},400)
+                    const midnight=Date.parse(businessDay()+'T00:00:00+08:00')
+                    return watch.wait(env.DB,Math.max(midnight-1,Number(after)),request.signal)
+                }
+                const result=await dailyOperations(request,env,url,businessDay(),owner.username)
+                if(request.method==='GET' && !url.searchParams.has('day') && url.searchParams.get('widget')==='1')
+                    return widgetSnapshot(result)
+                return result
             }
             const asset=path.slice(page.length)
             if(request.method!=='GET'||!assets.has(asset))return json({error:'Not found'},404)
