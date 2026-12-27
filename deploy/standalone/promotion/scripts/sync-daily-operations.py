@@ -46,12 +46,36 @@ def promotion_history(rows, today):
     return list(days.values())
 
 
+def include_favorites(board, reading):
+    # Get2Work versions with an older metric allowlist omit favorites from dashboard().
+    # Use only the same verified observation, never a previous reading or an order.
+    if reading.get('day') != board['day'] or reading.get('kind') != 'merchant-visible-v1':
+        return
+    for row in board['flows']:
+        if row.get('id') not in ('fast', 'standard') or not row.get('partial'):
+            continue
+        src = reading.get(row['id'])
+        if not isinstance(src, dict) or src.get('disconnected'):
+            continue
+        value = src.get('favorites')
+        if type(value) is not int or not 0 <= value <= 999_999_999:
+            continue
+        metrics = row.get('metrics')
+        if not isinstance(metrics, dict) or not all(k in metrics and metrics[k] == src.get(k)
+                for k in ('status', 'spent', 'clicks', 'views', 'address', 'calls', 'deals')):
+            continue
+        metrics['favorites'] = value
+
+
 def snapshot():
-    from operations import dashboard
+    from operations import dashboard, visible
     from hourly import history, private_read, BASE
     from promotion_plan import validate
     captured_at = time.time_ns() // 1_000_000
+    reading = visible()
     board = dashboard()
+    if reading == visible():
+        include_favorites(board, reading)
     # Avoid plan() here. It can create or change a file during a read after 07:00.
     draft = private_read(BASE / 'plans' / (board['day'] + '.json'))
     template = None

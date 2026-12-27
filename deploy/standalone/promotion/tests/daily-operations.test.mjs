@@ -266,7 +266,7 @@ test('round-trips slot amounts and only accepts complete, historical, plan-speci
 
 test('both plans preserve intent counts, including actual zeros, without inventing missing counts',async()=>{
     const app=await appWithSync(), body=sample();
-    const fast={address:5,calls:2,deals:22}, standard={address:0,calls:0,deals:2};
+    const fast={address:5,calls:2,deals:22,favorites:7}, standard={address:0,calls:0,deals:2,favorites:0};
     body.flows[0].metrics=fast;
     body.flows[1].metrics=standard;
     assert.equal((await app.post(sync,body,{as:'anonymous',bearer})).status,200);
@@ -274,6 +274,9 @@ test('both plans preserve intent counts, including actual zeros, without inventi
     assert.deepEqual(flows[0].metrics,fast);
     assert.deepEqual(flows[1].metrics,standard);
     assert.deepEqual(flows.map(f=>f.id),['fast','standard']);
+    body.flows[0].metrics.favorites=-1;
+    assert.equal((await app.post(sync,body,{as:'anonymous',bearer})).status,400);
+    delete body.flows[0].metrics.favorites;
     body.flows[0].metrics.address=-1;
     assert.equal((await app.post(sync,body,{as:'anonymous',bearer})).status,400);
 });

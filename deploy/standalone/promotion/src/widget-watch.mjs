@@ -37,8 +37,8 @@ export async function widgetSnapshot(response) {
         day,capturedAt,widgetVersion:1,
         plan:{day:plan.day,version,mode,automatic,rows},
         flows:flows.map(({id,last,state,metrics={}})=>{
-            const {spent,status,views,clicks,address,calls,deals}=metrics
-            return {id,last,state,metrics:{spent,status,views,clicks,address,calls,deals}}
+            const {spent,status,views,clicks,address,calls,deals,favorites}=metrics
+            return {id,last,state,metrics:{spent,status,views,clicks,address,calls,deals,favorites}}
         }),
         control:{holds:control?.holds,runs:control?.runs,jobs:control?.jobs},
         verification
