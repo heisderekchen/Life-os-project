@@ -137,6 +137,8 @@ python3 -Bu scripts/sync-daily-operations.py "$GET2WORK_ROOT" --origin "$MYOS_OR
 
 ## 安卓主屏组件 V17
 
+V17.1 的两组手机意向指标另含按计划统计的收藏次数。只读采集按经营宝表头「收藏(次)」定位，缺列、重复列、无读数时不补零，不使用分享次数。旧版采集仍可正常上报。采集机需同时更新 `scripts/promotion-reader.mjs` 与 `scripts/sync-daily-operations.py`，重载独立的推广只读采集进程。无需更改启停、订单或自动簿记服务。
+
 一个工作台所有者账号可绑定一台手机。通过同源 HTTPS、账号密码会话和 JSON POST 请求 `/workbench/api/promotion/widget/link`。新绑定替换旧设备。客户端在 Android Keystore 保护下保存随机凭证，服务端只保留摘要。设备通过 `Authorization: Widget <凭证>` 请求固定的 `/widget/snapshot`，没有渠道控制、历史明细、账号或写入权限。只有首个绑定请求使用网页登录凭证。设备授权有效期为 45 天，正常同步时每天自动续期。账号停用、移除所有者身份或更改会话版本即失效。可用设备凭证或同源所有者账号会话 POST `/workbench/api/promotion/widget/revoke` 撤销。
 
 仅采集写入成功后发送普通优先级 FCM 数据消息，内容固定为 `promotion.updated` 事件。手机回源读取最新摘要。未配置推送时返回 `unconfigured`，保留定时补读。发送失败后退避，收到 UNREGISTERED 后等待手机换新令牌。后台限制和网络抖动可能合并多次更新。

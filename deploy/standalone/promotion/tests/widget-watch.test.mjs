@@ -19,6 +19,7 @@ test('only a committed reading wakes all devices, and the next read is independe
     const data={day,capturedAt,hourly:{asOf:day,daily:[],samples:[],profiles:[]},
         flows:['fast','standard'].map(id=>({id,state:'待执行',step:0,passed:[],last:'暂无',
             evidence:['excluded'],issue:'',action:'',source:'平台',metrics:{clicks:0,spent:45}}))}
+    data.flows[0].metrics.favorites=0
     const listeners=[get('?watchAfter=0'),get('?watchAfter=0')]
     assert.equal((await submit(data)).status,200)
     for(const res of await Promise.all(listeners)){
@@ -29,6 +30,8 @@ test('only a committed reading wakes all devices, and the next read is independe
     const compact=await (await get('?widget=1')).json()
     assert.equal(compact.widgetVersion,1)
     assert.equal(compact.flows[0].metrics.spent,45)
+    assert.equal(compact.flows[0].metrics.favorites,0)
+    assert.ok(!('favorites' in compact.flows[1].metrics))
     assert.equal(compact.capturedAt,capturedAt)
     assert.ok(!('hourly' in compact.plan)&&!('evidence' in compact.flows[0]))
     assert.ok((await (await get('')).json()).plan.hourly)

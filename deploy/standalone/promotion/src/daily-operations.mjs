@@ -24,7 +24,7 @@ function flowSummary(f, id, day, capturedAt) {
         && ['来源未接入','数据陈旧','阻塞','待执行','进行中','尝试但未验收','已验收'].includes(f.state));
     const metrics = {};
     const m = f.metrics || {};
-    for (const key of ['spent','budget','clicks','views','address','calls','deals']) {
+    for (const key of ['spent','budget','clicks','views','address','calls','deals','favorites']) {
         if (m[key] != null) {
             check(count(m[key]));
             metrics[key] = m[key];

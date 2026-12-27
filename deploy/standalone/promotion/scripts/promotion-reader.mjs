@@ -26,19 +26,31 @@ async function platform(report, name) {
 
 const integer = s => /^\d+$/.test(s) ? Number(s) : null;
 const cents = s => /^\d+\.\d{2}$/.test(s) ? Number(s.replace('.','')) : null;
+// Runs in the merchant page context. Keep this function self-contained.
+export function visiblePlanRows(date) {
+    const heading=[...document.querySelectorAll('tr')].find(r=>r.innerText.includes('门店名称'));
+    const header=heading?.innerText.replace(/\s/g,'');
+    if(!header?.startsWith('状态门店名称推广名称诊断结果今日预算出价曝光(次)点击(次)点击均价(元)花费(元)查看地址(次)查看电话(次)查看团购(次)') ||
+      !document.querySelector('input[value=TODAY]')?.checked ||
+      !document.body.innerText.split('\n').includes(date))return null;
+    // Optional columns are configurable. Never interpret a neighbour (e.g. shares) as favorites.
+    const columns=[...heading.cells].map(c=>c.innerText.replace(/\s/g,''));
+    const idx=columns.indexOf('收藏(次)');
+    return [...document.querySelectorAll('tr[data-row-key]')].map(r=>{
+      const cells=[...r.cells].map(c=>c.innerText.trim());
+      const favorite=idx>=13 && idx===columns.lastIndexOf('收藏(次)') && cells.length===columns.length
+        ? cells[idx] : null;
+      return [r.dataset.rowKey,...cells.slice(0,13),favorite];
+    });
+}
+
 async function plans(list, report) {
   await list.waitForFunction(()=>document.querySelectorAll('tr[data-row-key]').length>0 && document.body.innerText.includes('高新园店'));
   ensure(new URL(await list.url()).pathname===new URL(listUrl).pathname);
   try {
     await list.waitForFunction(id=>document.querySelector('tr[data-row-key="'+id+'"]')?.cells[5]?.innerText.includes('美团'),standardId,{timeout:5000});
   } catch { /* Budget and spend remain available without bids. */ }
-  const rows=await list.evaluate(date=>{
-    const header=[...document.querySelectorAll('tr')].find(r=>r.innerText.includes('门店名称'))?.innerText.replace(/\s/g,'');
-    if(!header?.startsWith('状态门店名称推广名称诊断结果今日预算出价曝光(次)点击(次)点击均价(元)花费(元)查看地址(次)查看电话(次)查看团购(次)') ||
-      !document.querySelector('input[value=TODAY]')?.checked ||
-      !document.body.innerText.split('\n').includes(date))return null;
-    return [...document.querySelectorAll('tr[data-row-key]')].map(r=>[r.dataset.rowKey,...[...r.cells].map(c=>c.innerText.trim())]);
-  },day);
+  const rows=await list.evaluate(visiblePlanRows,day);
   const result={};
   for(const [id,key,name] of [[fastId,'fast','极速推广20260512557'],[standardId,'standard','按摩']]) {
     const found=rows?.filter(r=>r[0]===id && r[2].includes('高新园店') && r[3].split('\n')[0]===name);
@@ -48,7 +60,7 @@ async function plans(list, report) {
     const budget=r[5].match(/^日预算(\d+)\s*元/)?.[1];
     result[key]={observed:new Date().toISOString(),status:r[1],spent:cents(r[10]),clicks:integer(r[8]),
       views:integer(r[7]),budget:budget ? Number(budget)*100 : null,
-      address:integer(r[11]),calls:integer(r[12]),deals:integer(r[13])};
+      address:integer(r[11]),calls:integer(r[12]),deals:integer(r[13]),favorites:integer(r[14])};
     if(key==='standard') {
       const bid=label=>cents(r[6].replace(/\s/g,'').match(new RegExp(label+'([0-9]+[.][0-9]{2})(?![0-9])'))?.[1]||'');
       result[key].bids={meituan:bid('美团'),dianping:bid('点评')};
