@@ -1,0 +1,9 @@
+<view class="page">
+  <view wx:if="{{url}}" class="card">
+    <view class="title">{{name}} · 网页版</view>
+    <view class="copy">请将网址粘贴到浏览器，用原工作台账号登录。</view>
+    <text class="url" user-select="true">{{url}}</text>
+    <button class="secondary" bindtap="copy">复制网址</button>
+  </view>
+  <view wx:else class="warn">入口无效</view>
+</view>

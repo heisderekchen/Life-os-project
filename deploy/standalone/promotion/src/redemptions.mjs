@@ -5,7 +5,7 @@ import { constants, closeSync, fstatSync, openSync, readFileSync, writeFileSync 
 // credential in the private persistent directory, outside the release tree.
 export function redemptionIdentity(file, settings) {
     if (settings.PROMOTION_REDEMPTIONS_TOKEN) return {key:settings.PROMOTION_REDEMPTIONS_TOKEN};
-    if (file === ':memory:' || settings.LIFEOS_PUBLIC_ORIGIN !== 'https://happyspa.studio') return {};
+    if (file === ':memory:' || !['https://happyspa.studio', 'https://heisderek.com'].includes(settings.LIFEOS_PUBLIC_ORIGIN)) return {};
     const path = file + '.redemptions-key';
     try {
         try {

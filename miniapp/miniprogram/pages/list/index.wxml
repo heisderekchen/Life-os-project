@@ -1,0 +1,49 @@
+<view class="page">
+  <view class="row">
+    <view class="title">{{mod.detail}}</view>
+    <view class="link" wx:if="{{mod && mod.id!=='tasks' && mod.id!=='happyspa-bench'}}" bindtap="full">网页版 ↗</view>
+  </view>
+  <view class="copy">{{mod.id==='happyspa-bench'?'当日经营快照':mod.id==='tasks'?'点按任务名称查看详情或更新进度。':'这里显示工作台摘要，更多操作请在浏览器中完成。'}}</view>
+  <button wx:if="{{mod.create && connected}}" class="primary" bindtap="edit" disabled="{{saving}}">{{editing?'收起':'＋ 新建'+mod.create}}</button>
+  <view wx:if="{{editing && connected}}" class="card">
+    <input class="field" maxlength="180" placeholder="{{mod.create}}名称" value="{{title}}" data-key="title" bindinput="change" disabled="{{saving}}"/>
+    <textarea wx:if="{{mod.id === 'notes'}}" class="field body" maxlength="3000" placeholder="正文（选填）" value="{{content}}" bindinput="change" data-key="content" disabled="{{saving}}"/>
+    <view wx:if="{{timed}}" class="row">
+      <picker class="field" mode="date" value="{{date}}" bindchange="change" data-key="date" disabled="{{saving}}">{{date}} ﹀</picker>
+      <picker class="field" mode="time" value="{{time}}" bindchange="change" data-key="time" disabled="{{saving}}">{{time}} ﹀</picker>
+    </view>
+    <button class="primary" bindtap="create" loading="{{saving}}" disabled="{{saving}}">保存到工作台</button>
+  </view>
+  <view wx:if="{{warning}}" class="warn">{{warning}}</view>
+  <view wx:if="{{error}}" class="warn">{{error}}</view>
+  <button wx:if="{{mod && !connected}}" class="secondary" bindtap="connect">连接工作台</button>
+  <block wx:elif="{{connected}}">
+    <view class="row toolbar">
+      <view class="filters">
+        <text bindtap="filter" class="{{filter==='all'?'selected':''}}" data-filter="all">全部</text>
+        <block wx:if="{{canComplete}}">
+          <text bindtap="filter" class="{{filter==='open'?'selected':''}}" data-filter="open">待完成</text>
+          <text bindtap="filter" class="{{filter==='done'?'selected':''}}" data-filter="done">已完成</text>
+        </block>
+      </view>
+      <view class="link" wx:if="{{!saving}}" bindtap="refresh">刷新</view>
+    </view>
+    <view wx:if="{{loading}}" class="empty">正在读取…</view>
+    <view wx:elif="{{!items.length && !error}}" class="empty">当前列表暂无记录</view>
+    <block wx:elif="{{connected}}">
+      <view class="record row" wx:for="{{items}}" wx:key="id">
+        <view class="grow" bindtap="task" data-id="{{item.id}}">
+          <view class="name {{item.done?'done':''}}">{{item.title}}<text class="arrow" wx:if="{{mod.id==='tasks'}}">　›</text></view>
+          <block wx:if="{{mod.id==='notes'}}">
+            <view class="link" bindtap="note" data-index="{{index}}">{{openNote===item.id?'收起':'阅读正文'}}</view>
+            <text class="copy" wx:if="{{openNote===item.id}}">{{noteText}}</text>
+          </block>
+          <view wx:if="{{item.detail}}" class="copy">{{item.detail}}</view>
+          <view wx:if="{{item.when || item.status}}" class="sub">{{item.when}}　{{item.status}}</view>
+        </view>
+        <view class="action" wx:if="{{canComplete && item.canChange}}" bindtap="toggle" data-index="{{index}}">{{item.done?'重开':'完成'}}</view>
+      </view>
+    </block>
+    <view wx:if="{{truncated}}" class="foot" bindtap="full">当前仅展示部分记录，查看网页版网址 ↗</view>
+  </block>
+</view>

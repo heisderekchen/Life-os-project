@@ -471,10 +471,11 @@ async function guardedControl(page,job,trace,confirmStart,guard,getReadPage,auth
     return result;
 }
 
+const productionOrigin = origin => origin === 'https://happyspa.studio' || origin === 'https://heisderek.com'
 function transport({origin,token,startedAt}) {
-    if (!(origin==='https://happyspa.studio' || /^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) ||
+    if (!(productionOrigin(origin) || /^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) ||
         typeof token!=='string' || token.length<32 ||
-        (origin==='https://happyspa.studio' && (!Number.isSafeInteger(startedAt) || startedAt<=0 || startedAt>Date.now())))
+        (productionOrigin(origin) && (!Number.isSafeInteger(startedAt) || startedAt<=0 || startedAt>Date.now())))
         throw Error('Invalid control configuration');
     return async(task,data)=>{
         const response=await fetch(origin+'/workbench/api/promotion/sync?task=control-'+task,{
@@ -533,9 +534,9 @@ let nextReceipt=0;
 export async function pollControl(page,options) {
     const {origin,startedAt,onDiagnostic,pauseGuard,getReadPage}=options;
     const send=transport(options);
-    if(origin==='https://happyspa.studio' && typeof getReadPage!=='function')throw Error('Independent reader required');
+    if(productionOrigin(origin) && typeof getReadPage!=='function')throw Error('Independent reader required');
     const guard=pauseGuard??await createPauseGuard();
-    const queue=options.receiptQueue??(origin==='https://happyspa.studio'?await createReceiptQueue():null);
+    const queue=options.receiptQueue??(productionOrigin(origin)?await createReceiptQueue():null);
     let device;
     if(queue){
         // Flush at most one older receipt per cycle. A down channel must not starve the other.

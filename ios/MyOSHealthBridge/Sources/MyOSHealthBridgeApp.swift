@@ -6,11 +6,27 @@ import HealthKit
 struct MyOSHealthBridgeApp: App {
     @AppStorage("myosBaseURL") private var myosBaseURL = ""
 
+    @State private var offerMigration = false
+
     var body: some Scene {
         WindowGroup {
             if let url = MyOSAddress.normalizedURL(myosBaseURL) {
                 HealthWebView(url: url)
+                    .id(url)
                     .ignoresSafeArea(edges: .bottom)
+                    .onAppear {
+                        offerMigration = url.host?.lowercased() == "happyspa.studio" && (url.port ?? 443) == 443
+                    }
+                    .alert("切换到 myOS 新地址？", isPresented: $offerMigration) {
+                        Button("继续使用旧地址", role: .cancel) {}
+                        Button("切换到 heisderek.com") {
+                            var address = URLComponents(url: url, resolvingAgainstBaseURL: false)
+                            address?.host = "heisderek.com"
+                            if let next = address?.url { myosBaseURL = next.absoluteString }
+                        }
+                    } message: {
+                        Text("切换后请重新登录。健康数据仍需你在新站主动选择导入。")
+                    }
             } else {
                 MyOSAddressView(value: $myosBaseURL)
             }
@@ -39,7 +55,7 @@ private enum MyOSAddress {
 
 private struct MyOSAddressView: View {
     @Binding var value: String
-    @State private var draft = ""
+    @State private var draft = "https://heisderek.com/workbench/"
 
     var body: some View {
         NavigationStack {
@@ -79,6 +95,13 @@ private struct HealthWebView: UIViewRepresentable {
         webView.load(URLRequest(url: url))
         context.coordinator.webView = webView
         return webView
+    }
+
+    static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+        webView.stopLoading()
+        webView.navigationDelegate = nil
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "myosHealthKit")
+        coordinator.webView = nil
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
