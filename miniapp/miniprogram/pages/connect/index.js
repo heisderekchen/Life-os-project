@@ -4,7 +4,7 @@ Page({
   data:{url:address('connect',true),connected:false,checking:false,ready:false,code:'',busy:false,error:''},
   onShow(){this.visible=true;wx.hideShareMenu();return this.check()},
   onHide(){this.visible=false;this.version=(this.version||0)+1;this.setData({code:'',checking:false,ready:false})},
-  onUnload(){this.onHide()},
+  onUnload(){this.unloaded=true;this.visible=false;this.version=(this.version||0)+1},
   async check(){
     if(this.data.busy||this.data.checking)return
     const version=this.version=(this.version||0)+1
@@ -29,9 +29,9 @@ Page({
     finally{this.finish(version)}
   },
   finish(version){
-    if(!this.visible){this.data.busy=false;return}
+    if(this.unloaded)return
     this.setData({busy:false})
-    if(version!==this.version)return this.check()
+    if(this.visible&&version!==this.version)return this.check()
   },
   disconnect(){
     if(this.data.busy) return

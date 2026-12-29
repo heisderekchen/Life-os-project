@@ -208,3 +208,30 @@ test('disconnected trial blocks pairing while unavailable, then recovers on rech
   c.issue()
   assert.equal(copies,1)
 })
+
+test('pairing settles while hidden and disconnect restores a usable form',async()=>{
+  let request,modal,renderedBusy=false
+  global.wx={hideShareMenu(){},navigateBack(){assert.fail('hidden page navigated')},
+    showModal(o){modal=o},request(o){
+      if(o.url.endsWith('/pair'))request=o
+      else o.success({statusCode:200,data:{version:1}})
+    }}
+  await api.disconnect()
+  const c=loadPage('connect')
+  c.setData=function(o){Object.assign(this.data,o);if('busy' in o)renderedBusy=o.busy}
+  await c.onShow()
+  c.input({detail:{value:'1234 5678 9012'}})
+  const operation=c.pair()
+  assert.equal(renderedBusy,true)
+  c.onHide()
+  request.success({statusCode:200,data:{token:'c'.repeat(64)}})
+  await operation
+  await c.onShow()
+  assert.equal(c.data.connected,true)
+  assert.equal(renderedBusy,false)
+  c.disconnect()
+  await modal.success({confirm:true})
+  assert.equal(c.data.connected,false)
+  assert.equal(c.data.ready,true)
+  assert.equal(renderedBusy,false)
+})
