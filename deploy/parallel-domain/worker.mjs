@@ -65,6 +65,8 @@ export async function serve(request, upstream = fetch) {
   for (const key of [...headers.keys()]) {
     if (/^(host|forwarded|x-forwarded-.*|x-real-ip|cf-.*|x-original-url|x-rewrite-url|referer|cookie|connection|transfer-encoding)$/i.test(key)) headers.delete(key)
   }
+  // Preserve the public hostname for the login footer only. Never use it for authentication.
+  headers.set('x-myos-entry-host', url.hostname)
   if (origin === site) headers.set('origin', source)
   const cookieName = /^\/fashion(?:\/|$)/.test(url.pathname) ? 'shoe_session' : session
   const cookie = request.headers.get('cookie')?.split(';').map(s => s.trim()).find(s => s.startsWith(cookieName + '='))
