@@ -21,7 +21,10 @@ export async function recordReceipt(db,day,now,ttl,body){
     const {id,channel,state,status,reason=null}=body;
     if(reason!==null && (!reasons.has(reason) || state==='verified' ||
         (reason==='precheck' && state!=='failed')))return null;
-    const [saved,,row]=await db.batch([
+    // Record physical confirmation only on the first, in-time result.
+    // Older clients and no-op readbacks may verify a stop but cannot re-arm it.
+    const proof=body.pauseConfirmed===true && state==='verified' && status==='已暂停';
+    const results=await db.batch([
         db.prepare(`INSERT INTO promotion_execution(request_id,outcome,reason,received_ms)
             SELECT request_id,?,?,? FROM promotion_commands WHERE request_id=? AND channel=?
             AND state='running' AND (?!='verified' OR target=?)
@@ -32,13 +35,17 @@ export async function recordReceipt(db,day,now,ttl,body){
             WHERE business_date=? AND request_id=? AND channel=? AND state='running' AND requested_ms>?
             AND EXISTS(SELECT 1 FROM promotion_execution WHERE request_id=? AND outcome=? AND received_ms=?
                 AND reason IS ?)`).bind(state,now,day,id,channel,now-ttl,id,state,now,reason),
+        ...(proof?[db.prepare(`UPDATE promotion_recovery_starts SET confirmed=1
+            WHERE pause_id=? AND changes()=1 AND EXISTS (
+                SELECT 1 FROM promotion_commands WHERE request_id=? AND channel=? AND state='verified'
+                AND target='已暂停' AND actor='scheduler' AND completed_ms=?)`).bind(id,id,channel,now)]:[]),
         db.prepare(`SELECT c.state,c.target,e.outcome,e.reason FROM promotion_commands c JOIN promotion_execution e
             ON c.request_id=e.request_id WHERE c.request_id=? AND c.channel=?`).bind(id,channel)
     ]);
-    const result=row.results[0];
+    const result=results.at(-1).results[0];
     if(!result || result.outcome!==state || result.reason!==reason ||
         (state==='verified' && result.target!==status))return null;
-    return {state,duplicate:!saved.meta.changes,late:result.state==='running'};
+    return {state,duplicate:!results[0].meta.changes,late:result.state==='running'};
 }
 
 // Persist confirmation separately from the command so expired samples cannot

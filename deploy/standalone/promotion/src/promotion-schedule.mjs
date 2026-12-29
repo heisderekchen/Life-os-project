@@ -48,16 +48,52 @@ export function monitorInterval(day,now,plan,flows,runs,holds={}) {
 export function latestCommands(db,since) {
     return db.prepare(`SELECT c.channel,c.target,c.state,c.actor,c.request_id,c.requested_ms,c.completed_ms,c.business_date,
             c.revision,e.reason,e.attempt,e.resolved_ms,e.platform_fen,a.spent_fen,
-            p.reason AS pause_reason,p.used_fen,p.limit_fen,p.slot_end
+            p.reason AS pause_reason,p.used_fen,p.limit_fen,p.slot_end,
+            eligible.pause_id AS recoverable,started.pause_id AS recovered_from
         FROM promotion_commands c LEFT JOIN promotion_execution e ON e.request_id=c.request_id
         LEFT JOIN promotion_restart_readings a ON a.request_id=c.request_id
-        LEFT JOIN promotion_pause_reasons p ON p.request_id=c.request_id WHERE c.rowid IN (
+        LEFT JOIN promotion_pause_reasons p ON p.request_id=c.request_id
+        LEFT JOIN promotion_recovery_starts eligible ON eligible.pause_id=c.request_id AND eligible.request_id IS NULL AND eligible.confirmed=1
+        LEFT JOIN promotion_recovery_starts started ON started.request_id=c.request_id
+        WHERE c.rowid IN (
             SELECT (SELECT rowid FROM promotion_commands WHERE business_date>=? AND channel='fast'
                     ORDER BY business_date DESC,requested_ms DESC LIMIT 1)
             UNION ALL
             SELECT (SELECT rowid FROM promotion_commands WHERE business_date>=? AND channel='standard'
                     ORDER BY business_date DESC,requested_ms DESC LIMIT 1)
         ) ORDER BY requested_ms DESC`).bind(since,since);
+}
+
+// A poll is not a reading. Both leases must start after the confirmed stop
+// and independently establish a paused, affordable plan within this run.
+function canResume({last,day,now,channel,run,slot,config,collector,snapshot,reads,device,revision}) {
+    if(!last?.recoverable || last.actor!=='scheduler' || last.pause_reason!=='stale' ||
+       last.state!=='verified' || last.target!==paused || !last.completed_ms ||
+       last.business_date!==day || last.revision!==revision || last.requested_ms<run.start_ms ||
+       run.end_ms!==at(day,slot.end) || last.slot_end!==slot.end ||
+       device?.page!=='ready' || device[channel]!==false || device.pending!==0 ||
+       reads.length!==2 || collector?.state!=='verified' ||
+       reads[1].request_id!==collector.request_id || snapshot.verification_id!==collector.request_id ||
+       reads[1].captured_ms!==snapshot.captured_at)return false;
+    let floor=Math.max(run.initial_fen,last.used_fen??0);
+    let previous=last.completed_ms;
+    let previousCheck=0;
+    for(const read of reads){
+        const fact=JSON.parse(read.facts)[channel];
+        const checked=Date.parse(day+'T'+fact?.last+'+08:00');
+        if(read.requested_ms<previous || read.captured_ms<=previous || read.captured_ms>now ||
+           now-read.captured_ms>=90000 || !(checked>previousCheck && checked+999>=read.requested_ms &&
+           checked<=now+1000 && now-checked<90000) || fact.status!==paused ||
+           // The legacy board may lack its own stop receipt. Require the
+           // scheduler's physical proof above and the same fresh data as control-check.
+           ['数据陈旧','来源未接入','阻塞'].includes(fact.state) ||
+           !Number.isSafeInteger(fact.spent) || !Number.isSafeInteger(fact.budget) ||
+           fact.spent<floor || fact.spent>=Math.min(config.fen,fact.budget,run.initial_fen+slot.fen))return false;
+        previous=read.captured_ms;
+        previousCheck=checked;
+        floor=fact.spent;
+    }
+    return true;
 }
 
 export async function schedulePoll(db,day,now,ttl,device=null) {
@@ -81,6 +117,8 @@ export async function schedulePoll(db,day,now,ttl,device=null) {
     const snapshot=source.results[0];
     const flows=JSON.parse(snapshot?.flows||'[]');
     const collector=agent.results[0];
+    const reads=history.results.some(row=>row.recoverable)
+        ? (await db.prepare('SELECT * FROM promotion_recovery_reads ORDER BY captured_ms').all()).results : [];
     const actions=[], updates=[];
     const capture=snapshot?.captured_at??0;
     const finish=channel=>db.prepare(`DELETE FROM promotion_rechecks WHERE business_date=? AND channel=?
@@ -138,7 +176,7 @@ export async function schedulePoll(db,day,now,ttl,device=null) {
         const precheck=last?.state==='failed' && (last.reason==='precheck' || storageBeforeClick) && last.actor==='scheduler'
             && last.business_date===day && last.revision===(draft?.revision??'new') && last.attempt<3;
         const retry=precheck && fresh && after && now-last.completed_ms>=15000;
-        const retryStart=retry && owned && same && last.target===active && m.status===paused &&
+        const retryStart=retry && !last.recovered_from && owned && same && last.target===active && m.status===paused &&
             run.end_ms===at(day,slot.end) && m.spent===(last.spent_fen??run.initial_fen) && m.budget===last.platform_fen;
         const retryStop=retry && uncertain && last.target===paused && m.status===active;
         if(device?.[channel] || (uncertain && !retryStop && !(fresh && after && m.status===paused))){
@@ -162,6 +200,8 @@ export async function schedulePoll(db,day,now,ttl,device=null) {
             run?.end_ms===start && last.requested_ms<start+ttl;
         const revised=rechecked && slot && last?.actor==='scheduler' && last.revision!==draft.revision &&
             last.state==='verified' && last.requested_ms<check.saved_ms;
+        const recovery=same && slot && !check && safe && after && m.status===paused &&
+            canResume({last,day,now,channel,run,slot,config,collector,snapshot,reads,device,revision:draft.revision});
         const veto=wasStopped && !revised && !adopted;
         const due=owned && (!slot || !safe || (!rechecked && (!same || now>=run.end_ms)));
         if(retryStop || (due && !(fresh && after && !running)) ||
@@ -173,14 +213,17 @@ export async function schedulePoll(db,day,now,ttl,device=null) {
             const used=reason==='slot'?spent-initial:spent;
             const cap=reason==='platform'?m?.budget:reason==='daily'?config?.fen:slot?.fen;
             actions.unshift({channel,target:paused,attempt:retryStop?last.attempt+1:1,
-                reason,used:retryStop?last.used_fen:used,cap:retryStop?last.limit_fen:cap,
+                reason,arm:reason==='stale' && owned && same && m?.status===active &&
+                    Number.isSafeInteger(spent) && spent>=initial && spent<Math.min(config.fen,m.budget,initial+slot.fen),
+                used:retryStop?last.used_fen:used,cap:retryStop?last.limit_fen:cap,
                 slotEnd:retryStop?last.slot_end:slot?.end,
                 end:retryStop && storageBeforeClick?nextStart:undefined});
-        } else if(!device?.pending && slot && (!same || retryStart || revised) && safe && after && m.status===paused &&
+        } else if(!device?.pending && slot && (!same || retryStart || revised || recovery) && safe && after && m.status===paused &&
             collector?.state==='verified' && now-collector.last_poll_ms<90000 && snapshot.captured_at<=now &&
-            (!last || last.requested_ms<start || adjacent || retryStart || revised) && now+20000<end){
+            (!last || last.requested_ms<start || adjacent || retryStart || revised || recovery) && now+20000<end){
             actions.push({channel,target:active,start,attempt:retryStart?last.attempt+1:1,
-                previous:same?run.request_id:null,guard:(adjacent||retryStart||revised)?last.requested_ms+1:start,
+                resume:recovery?last.request_id:null,
+                previous:same?run.request_id:null,guard:(adjacent||retryStart||revised||recovery)?last.requested_ms+1:start,
                 end,initial,spent,limit,platform:m.budget});
         } else if(rechecked && !device?.pending){
             if(running && safe && slot){
@@ -223,10 +266,18 @@ export async function schedulePoll(db,day,now,ttl,device=null) {
         }
         return null;
     }
-    const {channel,target,start,end,initial,spent,limit,platform,guard,attempt,previous,reason,used,cap,slotEnd}=actions[0];
+    const {channel,target,start,end,initial,spent,limit,platform,guard,attempt,previous,reason,used,cap,slotEnd,arm,resume}=actions[0];
     const id=crypto.randomUUID(), revision=draft?.revision??'new';
     // A safety stop may be required even if a start used the last snapshot.
     // Reserve negative capture IDs for those stops (one per observation).
+    // Recheck the exact pair inside the claim transaction. A concurrent failure,
+    // replacement lease or another controller must not consume stale evidence.
+    const resumeGuard=resume?`AND EXISTS (SELECT 1 FROM promotion_recovery_starts
+            WHERE pause_id=? AND request_id IS NULL AND confirmed=1)
+        AND EXISTS (SELECT 1 FROM promotion_verification WHERE id=1 AND state='verified' AND request_id=?)
+        AND EXISTS (SELECT 1 FROM promotion_recovery_reads WHERE request_id=?)
+        AND EXISTS (SELECT 1 FROM promotion_device WHERE page_state='ready' AND pending=0
+            AND CASE WHEN ?='fast' THEN fast_locked ELSE standard_locked END=0)`:'';
     const claim=db.prepare(`INSERT INTO promotion_commands
         (request_id,business_date,channel,target,captured_ms,actor,revision,requested_ms,claimed_ms,state)
         SELECT ?,?,?,?,?,'scheduler',?,?,?,'running'
@@ -236,8 +287,10 @@ export async function schedulePoll(db,day,now,ttl,device=null) {
             WHERE business_date=? AND channel=? AND start_ms=? AND request_id=?))
         AND NOT EXISTS(SELECT 1 FROM promotion_commands WHERE business_date=?
             AND channel=? AND ((state IN ('queued','running') AND requested_ms>?) OR requested_ms>=?))
+        ${resumeGuard}
         ON CONFLICT DO NOTHING`).bind(id,day,channel,target,target===active?capture:-capture,
-            revision,now,now,day,revision,capture,previous??null,day,channel,start??null,previous??null,day,channel,now-ttl,guard??now);
+            revision,now,now,day,revision,capture,previous??null,day,channel,start??null,previous??null,day,channel,now-ttl,guard??now,
+            ...(resume?[resume,reads[1].request_id,reads[0].request_id,channel]:[]));
     const statements=[claim,db.prepare(`INSERT INTO promotion_execution(request_id,attempt,platform_fen)
         SELECT request_id,?,? FROM promotion_commands WHERE request_id=?`).bind(attempt,platform??null,id)];
     if(target===active)statements.push(db.prepare(`INSERT INTO promotion_schedule_runs
@@ -248,6 +301,12 @@ export async function schedulePoll(db,day,now,ttl,device=null) {
     else statements.push(db.prepare(`INSERT INTO promotion_pause_reasons
         SELECT request_id,?,?,?,? FROM promotion_commands WHERE request_id=?`)
         .bind(reason,used??null,cap??null,slotEnd??null,id));
+    if(arm)statements.push(db.prepare(`INSERT INTO promotion_recovery_starts(pause_id)
+        SELECT request_id FROM promotion_commands WHERE request_id=?`).bind(id));
+    if(resume)statements.push(db.prepare(`UPDATE promotion_recovery_starts
+        SET request_id=?, first_read=?, second_read=? WHERE pause_id=? AND request_id IS NULL
+        AND EXISTS(SELECT 1 FROM promotion_commands WHERE request_id=?)`)
+        .bind(id,reads[0].request_id,reads[1].request_id,resume,id));
     if(target===active && initial!==spent){
         statements.push(db.prepare(`INSERT INTO promotion_restart_readings
             SELECT request_id,? FROM promotion_commands WHERE request_id=?`).bind(spent,id));

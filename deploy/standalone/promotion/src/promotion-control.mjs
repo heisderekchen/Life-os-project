@@ -157,7 +157,11 @@ export async function runControl(request,env,day,task) {
         // A newer *verified* read is safe only if the protected values are unchanged.
         const row=await db.prepare(`SELECT c.channel,c.captured_ms,COALESCE(a.spent_fen,r.initial_fen) AS expected_spent,e.platform_fen,
             s.captured_at,json_extract(s.payload,'$.day') AS day,json_extract(s.payload,'$.flows') AS flows,
-            v.state AS verification,v.request_id=json_extract(s.payload,'$.verificationId') AS matched
+            v.state AS verification,v.request_id=json_extract(s.payload,'$.verificationId') AS matched,
+            recovery.second_read AS recovery_read, v.request_id AS read_id,
+            prior.captured_ms AS prior_ms,json_extract(prior.facts,'$.'||c.channel||'.last') AS prior_checked,
+            device.pending,device.page_state,device.pulse_ms,
+            CASE WHEN c.channel='fast' THEN device.fast_locked ELSE device.standard_locked END AS locked
             FROM promotion_commands c
             JOIN promotion_schedule_runs r ON r.request_id=c.request_id
             JOIN daily_operations_drafts d ON d.business_date=c.business_date AND d.revision=c.revision
@@ -165,12 +169,22 @@ export async function runControl(request,env,day,task) {
             JOIN promotion_verification v ON v.id=1
             LEFT JOIN promotion_execution e ON e.request_id=c.request_id
             LEFT JOIN promotion_restart_readings a ON a.request_id=c.request_id
+            LEFT JOIN promotion_recovery_starts recovery ON recovery.request_id=c.request_id
+            LEFT JOIN promotion_recovery_reads prior ON prior.request_id=recovery.first_read
+            LEFT JOIN promotion_device device ON device.id=1
             WHERE c.request_id=? AND c.business_date=? AND c.state='running' AND c.requested_ms>?
             AND c.target='推广中' AND r.end_ms>? AND json_extract(d.plan,'$.automatic')=1`)
             .bind(body.id,day,now-TTL,now+5000).first();
         if(!row || row.day!==day || row.captured_at>now || now-row.captured_at>=TTL)return stale();
         const flow=JSON.parse(row.flows).find(f=>f.id===row.channel);
         const checked=Date.parse(day+'T'+flow?.last+'+08:00');
+        // Automatic recovery is tied to this exact confirmed pair. A failed or
+        // replaced lease, a new lock or an unacknowledged result cancels it.
+        if(row.recovery_read && (row.verification!=='verified' || !row.matched ||
+            row.read_id!==row.recovery_read || row.captured_at!==row.captured_ms ||
+            !row.prior_ms || now-row.prior_ms>=TTL || !(now-Date.parse(day+'T'+row.prior_checked+'+08:00')<TTL) ||
+            row.locked!==0 || row.pending!==0 || now-row.pulse_ms>=ONLINE ||
+            !['ready','busy'].includes(row.page_state)))return stale();
         const valid=now-checked>=-1000 && now-checked<TTL &&
             !['数据陈旧','阻塞','来源未接入'].includes(flow?.state) && flow?.metrics?.status==='已暂停' &&
             (row.captured_at===row.captured_ms ||
