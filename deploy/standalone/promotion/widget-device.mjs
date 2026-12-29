@@ -18,6 +18,34 @@ export function widgetDevice(db, base, snapshot, sender, now = Date.now) {
         JOIN platform_accounts a ON a.account_id=d.account_id AND a.session_version=d.version
         WHERE a.enabled=1 AND a.legacy_owner=1 AND d.expires>?`)
     function current(){ return active.get(now()) }
+    // A snapshot and a wait share an opaque, process-local revision. No business
+    // fields or FCM registration are exposed by the wait endpoint.
+    let revision=randomBytes(16).toString('hex')
+    const watchers=new Set()
+    function wake(){for(const finish of watchers)finish()}
+    async function waitForChange(request,expected,signal){
+        const body=await request.json().catch(()=>null)
+        if(!body || typeof body.revision!=='string' || !/^[0-9a-f]{32}$/.test(body.revision) ||
+            Object.keys(body).length!==1)return json({error:'Invalid cursor'},400)
+        if(closed||current()?.digest!==expected)return denied()
+        if(watchers.size>=2)return json({error:'Busy'},429,{'retry-after':'30'})
+        if(revision===body.revision&&!signal.aborted){
+            await new Promise(resolve=>{
+                const timer=setTimeout(finish,24000)
+                function finish(){
+                    clearTimeout(timer)
+                    signal.removeEventListener('abort',finish)
+                    watchers.delete(finish)
+                    resolve()
+                }
+                watchers.add(finish)
+                signal.addEventListener('abort',finish,{once:true})
+            })
+        }
+        if(closed||current()?.digest!==expected)return denied()
+        return new Response(null,{status:204,headers:{'cache-control':'private, no-store',
+            'x-myos-change':revision===body.revision?'0':'1'}})
+    }
     let running=false, queued=false, closed=false, timer, failures=0
     function resetRetry(){
         clearTimeout(timer)
@@ -25,7 +53,7 @@ export function widgetDevice(db, base, snapshot, sender, now = Date.now) {
         failures=0
     }
     function defer(ms){
-        if(!closed && !timer) timer=setTimeout(()=>{timer=null; signal()},ms).unref()
+        if(!closed && !timer) timer=setTimeout(()=>{timer=null; void deliver().catch(()=>{})},ms).unref()
     }
     async function deliver(){
         if(closed || !sender || timer)return
@@ -56,18 +84,18 @@ export function widgetDevice(db, base, snapshot, sender, now = Date.now) {
             defer(60000)
         } finally {
             running=false
-            if(queued){queued=false;signal()}
+            if(queued){queued=false;void deliver().catch(()=>{})}
         }
     }
     let lastSignal=null, lastRead=null
-    function signal(){ lastSignal=now(); void deliver().catch(()=>{}) }
+    function signal(){ revision=randomBytes(16).toString('hex');wake(); lastSignal=now(); void deliver().catch(()=>{}) }
     function status(){
         const row=current()
-        return {linked:!!row,registered:!!row?.registration,lastSignal,
+        return {watchers:watchers.size,linked:!!row,registered:!!row?.registration,lastSignal,
             lastRead:row && lastRead?.digest===row.digest?lastRead.time:null,
             lastAccepted:row?.last_push??null,error:row?.last_error??null}
     }
-    async function handle(request, principal, secure, sameOrigin){
+    async function handle(request, principal, secure, sameOrigin, signal=request.signal){
         const url=new URL(request.url)
         if(!secure || url.search || request.method!=='POST' ||
             !/^application\/json(?:;|$)/i.test(request.headers.get('content-type')||''))return denied()
@@ -79,12 +107,12 @@ export function widgetDevice(db, base, snapshot, sender, now = Date.now) {
             db.prepare(`INSERT OR REPLACE INTO promotion_widget_device
                 (singleton,account_id,version,digest,expires) VALUES (1,?,?,?,?)`)
                 .run(principal.accountId,principal.sessionVersion,digest(token),now()+45*day)
-            resetRetry()
+            resetRetry();wake()
             return json({token})
         }
         if(operation==='/revoke' && sameOrigin && auth===null && principal?.type==='account' && principal.legacyOwner){
             db.prepare('DELETE FROM promotion_widget_device WHERE singleton=1').run()
-            return json({ok:true})
+            wake();return json({ok:true})
         }
         if(request.headers.has('cookie') || request.headers.has('origin'))return denied()
         const token=/^Widget ([A-Za-z0-9_-]{43})$/.exec(auth||'')?.[1]
@@ -92,8 +120,9 @@ export function widgetDevice(db, base, snapshot, sender, now = Date.now) {
         if(!token || !row || row.digest!==digest(token))return denied()
         if(operation==='/revoke'){
             db.prepare('DELETE FROM promotion_widget_device WHERE digest=?').run(row.digest)
-            return json({ok:true})
+            wake();return json({ok:true})
         }
+        if(operation==='/watch')return waitForChange(request,row.digest,signal)
         if(operation!=='/snapshot')return denied()
         const body=await request.json().catch(()=>null)
         if(!body || typeof body!=='object' || Array.isArray(body) ||
@@ -109,15 +138,16 @@ export function widgetDevice(db, base, snapshot, sender, now = Date.now) {
                 registration=? WHERE digest=?`).run(now()+45*day,registration,registration,registration,row.digest)
         }
         // Never forward request parameters, credentials or method to the normal promotion API.
+        const cursor=revision
         const result=await snapshot(row.username)
         if(!result.ok)return json({error:'Unavailable'},503)
         const value=await result.json()
         if(current()?.digest!==row.digest)return denied()
         lastRead={digest:row.digest,time:now()}
         const error=row.registration===registration?row.last_error:null
-        return json({snapshot:value,android:sender?.android,push:expired?'expired':!sender?'unconfigured':!registration?'unregistered':
+        return json({revision:cursor,snapshot:value,android:sender?.android,push:expired?'expired':!sender?'unconfigured':!registration?'unregistered':
             error||sender.ready===false?'delayed':'registered', lastPush:row.registration===registration?row.last_push:null})
     }
     return {matches:p=>p.startsWith(path+'/'), handle, signal, status, attachSender(next){sender??=next},
-        close(){closed=true;clearTimeout(timer)}}
+        close(){closed=true;clearTimeout(timer);wake()}}
 }
