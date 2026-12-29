@@ -1,3 +1,4 @@
+import { createTennisFeed } from './tennislab.mjs'
 import { delivery } from './promotion/fcm-delivery.mjs'
 import { widgetDevice } from './promotion/widget-device.mjs'
 import { managedIdentity } from './promotion/fcm-identity.mjs'
@@ -486,6 +487,9 @@ const handleFashion = createFashionRouter({
   },
 })
 
+const tennisFeed = PUBLIC_ORIGIN === 'https://happyspa.studio'
+  ? createTennisFeed(join(dirname(DB_PATH), 'tennislab-updates')) : null
+
 const server = createServer((req, res) => {
   void handleHttpRequest(req, res).catch(error => {
     if (res.destroyed) return
@@ -504,6 +508,10 @@ async function handleHttpRequest(req, res) {
   res.setHeader('permissions-policy', 'camera=(), microphone=(), geolocation=()')
   const requestUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`)
   const pathname = requestUrl.pathname
+  if (pathname.startsWith('/tennislab/')) {
+    if (!tennisFeed || !forwardedSecure(req)) return json(res, 404, { error: 'Not found' })
+    return tennisFeed(req, res)
+  }
   if (await handleFashion(req, res)) return
   if (pathname === '/internal/health') return json(res, 200, { ok: true, recurrenceEnabled: RECURRENCE_ENABLED })
 
