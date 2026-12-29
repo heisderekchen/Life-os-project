@@ -175,3 +175,54 @@ test('unverified sender stays delayed; registration, acceptance and readback are
     assert.equal(device.status().lastRead,null)
     assert.equal(device.status().registered,false)
 })
+
+test('device wait works without FCM, catches a gap and never forwards a snapshot',async t=>{
+    const {post,device,link}=fixture(t)
+    const key=await link()
+    const {revision}=await (await post('snapshot',key)).json()
+    assert.match(revision,/^[0-9a-f]{32}$/)
+    const read=device.status().lastRead
+    const first=post('watch',key,{revision})
+    await tick()
+    assert.equal(device.status().watchers,1)
+    device.signal()
+    for(const response of [await first,await post('watch',key,{revision})]){
+        assert.equal(response.status,204)
+        assert.equal(response.headers.get('x-myos-change'),'1')
+        assert.equal(await response.text(),'')
+    }
+    assert.equal(device.status().lastRead,read)
+    assert.equal(device.status().watchers,0)
+})
+test('watch rejects non-device grants, extra fields and sessions, stops on replacement',async t=>{
+    const {post,link,device}=fixture(t)
+    const key=await link()
+    const {revision}=await (await post('snapshot',key,{registration})).json()
+    assert.equal((await post('watch',null,{revision},owner,true)).status,403)
+    assert.equal((await post('watch',key,{revision},null,false,false)).status,403)
+    assert.equal((await post('watch',key,{revision},null,false,true,{cookie:'x=y'})).status,403)
+    assert.equal((await post('watch',key,{revision,registration})).status,400)
+    assert.equal((await post('watch',key,{revision:null})).status,400)
+    const waits=[post('watch',key,{revision}),post('watch',key,{revision})]
+    await tick()
+    assert.equal(device.status().registered,true)
+    assert.equal((await post('watch',key,{revision})).status,429)
+    await link()
+    for(const reply of await Promise.all(waits))assert.equal(reply.status,403)
+    assert.equal(device.status().watchers,0)
+})
+test('cancelled waits detach and stale sessions cannot observe another collection',async t=>{
+    const {post,link,device,advance}=fixture(t)
+    const key=await link()
+    const {revision}=await (await post('snapshot',key)).json()
+    const ac=new AbortController()
+    const read=device.handle(new Request('https://fixture.invalid/workbench/api/promotion/widget/watch',{
+        method:'POST',body:JSON.stringify({revision}),signal:ac.signal,
+        headers:{'content-type':'application/json',authorization:'Widget '+key}}),null,true,false)
+    await tick();ac.abort()
+    assert.equal((await read).headers.get('x-myos-change'),'0')
+    assert.equal(device.status().watchers,0)
+    const wait=post('watch',key,{revision})
+    await tick();advance(46*24);device.signal()
+    assert.equal((await wait).status,403)
+})

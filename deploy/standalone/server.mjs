@@ -530,9 +530,17 @@ async function handleHttpRequest(req, res) {
     return sendWebResponse(res, result)
   }
   if (widget.matches(pathname)) {
-    const result = await widget.handle(await toWebRequest(req, requestUrl), principal,
-      forwardedSecure(req), mutationRequestAllowed(req))
-    return sendWebResponse(res, result)
+    const watch = pathname === BASE_PATH + '/api/promotion/widget/watch' ? new AbortController() : null
+    const cancel = () => watch.abort()
+    if (watch) res.once('close', cancel)
+    try {
+      const result = await widget.handle(await toWebRequest(req, requestUrl), principal,
+        forwardedSecure(req), mutationRequestAllowed(req), watch?.signal)
+      if (!res.destroyed) return sendWebResponse(res, result)
+      return
+    } finally {
+      if (watch) res.off('close', cancel)
+    }
   }
 
   if (promotions.matches(pathname)) {
