@@ -1,3 +1,4 @@
+import { routeMini } from './src/mini-workbench.mjs'
 import { createTennisFeed } from './tennislab.mjs'
 import { delivery } from './promotion/fcm-delivery.mjs'
 import { widgetDevice } from './promotion/widget-device.mjs'
@@ -471,7 +472,8 @@ async function handlePlatformRequest(req, res, requestUrl, principal) {
 }
 
 const promotions = promotionModule(join(dirname(DB_PATH), 'promotion.db'), BASE_PATH, process.env)
-const deliveryChannel = PUBLIC_ORIGIN === 'https://happyspa.studio' && !process.env.MYOS_FCM_FILE
+const productionHost = ['https://happyspa.studio', 'https://heisderek.com'].includes(PUBLIC_ORIGIN)
+const deliveryChannel = productionHost && !process.env.MYOS_FCM_FILE
   ? delivery('b0a8c09be3714748760796d1b499d84160afbce2d4b13357927d183766600809') : null
 const managedFCM = deliveryChannel ? managedIdentity(dirname(DB_PATH),undefined,fetch,deliveryChannel) : null
 const widget = widgetDevice(sqlite, BASE_PATH, username => promotions.handle(
@@ -487,7 +489,7 @@ const handleFashion = createFashionRouter({
   },
 })
 
-const tennisFeed = PUBLIC_ORIGIN === 'https://happyspa.studio'
+const tennisFeed = productionHost
   ? createTennisFeed(join(dirname(DB_PATH), 'tennislab-updates')) : null
 
 const server = createServer((req, res) => {
@@ -566,6 +568,16 @@ async function handleHttpRequest(req, res) {
     } finally {
       if (watch) res.off('close', cancel)
     }
+  }
+
+  if (pathname.startsWith(BASE_PATH + '/open/') || pathname === BASE_PATH + '/mini-connect' ||
+      pathname.startsWith(BASE_PATH + '/mini-api/')) {
+    try {
+      return await routeMini(req, res, requestUrl, {
+        env, base: BASE_PATH, secure: forwardedSecure(req), sameOrigin: sameOrigin(req),
+        cookie, principal, readRequest, origin: PUBLIC_ORIGIN, json
+      })
+    } catch { return json(res, 503, { error: '工作台暂时不可用' }) }
   }
 
   const directAuthPath = pathname.startsWith('/api/personal-workbench/') ? pathname : null

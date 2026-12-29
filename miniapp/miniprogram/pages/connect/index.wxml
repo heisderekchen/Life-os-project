@@ -1,0 +1,26 @@
+<view class="page">
+  <view class="title">{{connected?'快捷功能已连接':'启用原生快捷功能'}}</view>
+  <view class="copy">连接后可直接查看列表、阅读笔记、新建记录、完成任务和提醒。只在本机内存保留连接，最长两小时。网页版登录单独管理。</view>
+  <view wx:if="{{checking}}" class="empty">正在检查工作台连接…</view>
+  <view wx:elif="{{!connected && !ready}}" class="card">
+    <view class="name">暂时无法连接工作台</view>
+    <view class="copy">请检查网络或稍后重试。服务接通前无需输入连接码，任务不会同步。</view>
+    <button class="secondary" bindtap="check">重新检查</button>
+  </view>
+  <block wx:elif="{{!connected}}">
+    <view class="card">
+      <view class="name">1　用原工作台账号授权</view>
+      <view class="copy">请用浏览器打开下方网址，登录原工作台后生成一次性连接码。请勿将连接码发给他人。</view>
+      <view class="sub url">{{url}}</view>
+      <button class="secondary" bindtap="issue" disabled="{{busy}}">复制授权页网址</button>
+    </view>
+    <view class="card">
+      <view class="name">2　返回此页输入连接码</view>
+      <view class="copy">请在 90 秒内输入 12 位数字。</view>
+      <input type="text" maxlength="24" value="{{code}}" class="field digits" placeholder="一次性连接码" bindinput="input" bindconfirm="pair"/>
+      <button class="primary" loading="{{busy}}" disabled="{{busy || code.length !== 12}}" bindtap="pair">连接工作台</button>
+    </view>
+  </block>
+  <button wx:else class="secondary" bindtap="disconnect" loading="{{busy}}">断开快捷功能</button>
+  <view wx:if="{{error}}" class="warn">{{error}}</view>
+</view>

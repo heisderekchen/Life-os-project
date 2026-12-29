@@ -1,5 +1,5 @@
 // Scheduled only. No public HTTP handler. No data, credentials or tokens in logs.
-const base='https://happyspa.studio/workbench/api/promotion/widget/delivery'
+const base='https://heisderek.com/workbench/api/promotion/widget/delivery'
 const oauth='https://oauth2.googleapis.com/token'
 const send='https://fcm.googleapis.com/v1/projects/myos-promotion/messages:send'
 const packageName='studio.myos.promotion.preview'

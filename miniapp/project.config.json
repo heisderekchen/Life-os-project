@@ -1,0 +1,14 @@
+{
+  "description": "爱轻松工作台 · 独立微信小程序",
+  "miniprogramRoot": "miniprogram/",
+  "compileType": "miniprogram",
+  "projectname": "aiqingsong-workbench",
+  "appid": "touristappid",
+  "setting": {
+    "es6": true,
+    "postcss": true,
+    "minified": true,
+    "urlCheck": true,
+    "uploadWithSourceMap": false
+  }
+}

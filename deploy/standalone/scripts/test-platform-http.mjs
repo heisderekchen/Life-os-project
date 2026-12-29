@@ -342,6 +342,7 @@ try {
     })
     assert.equal(response.status, 404, `B ${method} ${path}`)
   }
+  assert.equal((await fetch(base+'/workbench/open/tasks',{headers:bHeaders,redirect:'manual'})).status,404)
   assert.equal((await fetch(`${base}/workbench/`, { headers: bHeaders })).status, 404)
   assert.equal((await fetch(`${base}/workbench`, { headers: bHeaders, redirect: 'manual' })).status, 404)
 
@@ -453,10 +454,121 @@ try {
   assert.notEqual(ownerCookieA, ownerCookieB)
   assert.equal((await fetch(`${base}/api/platform/session`, { headers: { ...proxyHeaders, cookie: ownerCookieA } })).status, 200)
   assert.equal((await fetch(`${base}/api/platform/session`, { headers: { ...proxyHeaders, cookie: ownerCookieB } })).status, 200)
+  // Mini device scope is a subset of the owner's existing browser session.
+  const miniRoot = base + '/workbench/'
+  const anonymousLink=await fetch(miniRoot+'open/tasks',{headers:proxyHeaders,redirect:'manual'})
+  assert.equal(anonymousLink.headers.get('location'),'/workbench/?returnTo=%2Fworkbench%2Fopen%2Ftasks')
+  assert.equal((await fetch(miniRoot+'mini-api/capabilities',{headers:proxyHeaders}).then(r=>r.json())).version,1)
+  const issueMini = headers => fetch(miniRoot+'mini-connect', {method:'POST',headers,body:'{}'})
+  const viaMini = (action,body,token='') => fetch(miniRoot+'mini-api/'+action,{
+    method:'POST',headers:{...proxyHeaders,'content-type':'application/json',authorization:'Bearer '+token},
+    body:JSON.stringify(body)
+  })
+  assert.equal((await issueMini({...bHeaders,origin,'content-type':'application/json'})).status,404)
+  assert.equal((await issueMini({...jsonHeaders,cookie:ownerCookieB,origin:'https://other.invalid'})).status,404)
+  const ownerMiniHeaders = {...jsonHeaders,cookie:ownerCookieB}
+  for (const id of ['dashboard','reminders','myos','tasks','projects','notes','habits','fitness','journal','finance','goals','learning','calendar','time','settings','accounts']) {
+    const route = await fetch(miniRoot+'open/'+id,{headers:ownerMiniHeaders,redirect:'manual'})
+    assert.equal(route.headers.get('location'),'/workbench/?mini='+id,id)
+  }
+  assert.equal((await fetch(miniRoot+'open/bad',{headers:ownerMiniHeaders})).status,404)
+  if (process.env.TEST_MINI_CLIENT==='1') {
+    // Exercise the actual mini-program request library through the loopback server.
+    const {default:client}=await import('../../../miniapp/miniprogram/lib/api.js')
+    globalThis.wx={request:async options=>{
+      const u=new URL(options.url)
+      assert.equal(u.origin,'https://heisderek.com')
+      const r=await fetch(base+u.pathname,{method:options.method||'GET',
+        headers:{...proxyHeaders,...options.header},body:JSON.stringify(options.data)})
+      options.success({statusCode:r.status,data:await r.json()})
+    }}
+    try {
+      assert.equal(await client.available(),true)
+      const {default:taskFlow}=await import('../../../miniapp/tests/task-flow.cjs')
+      await taskFlow({base,ownerMiniHeaders,client,code:(await (await issueMini(ownerMiniHeaders)).json()).code})
+      await client.call('create',{module:'tasks',title:'mini-client-test'})
+      const row=(await client.call('list',{module:'tasks'})).items.find(x=>x.title==='mini-client-test')
+      assert.ok(row)
+      await client.call('complete',{module:'tasks',id:row.id,done:true})
+      assert.ok((await client.call('list',{module:'tasks'})).items.some(x=>x.id===row.id&&x.status==='done'))
+      await client.disconnect()
+      assert.equal(client.connected(),false)
+      console.log('Mini client and loopback HTTP integration: OK')
+    } finally { delete globalThis.wx }
+  }
+  const firstCode=(await (await issueMini(ownerMiniHeaders)).json()).code
+  const firstPair=await (await viaMini('pair',{code:firstCode})).json()
+  assert.equal((await viaMini('disconnect',{},firstPair.token)).status,200)
+  assert.equal((await viaMini('list',{module:'tasks'},firstPair.token)).status,401)
+  const issued = await issueMini(ownerMiniHeaders)
+  assert.equal(issued.status,200)
+  const {code} = await issued.json()
+  const paired = await viaMini('pair',{code})
+  assert.equal(paired.status,200)
+  const {token:miniToken} = await paired.json()
+  assert.equal((await viaMini('pair',{code})).status,401)
+  assert.equal((await viaMini('list',{module:'tasks'})).status,401)
+  for (const action of ['readTask','setTaskStatus']) {
+    assert.equal((await viaMini(action,{module:'tasks',id:'x'})).status,401)
+    assert.equal((await viaMini(action,{module:'tasks',id:'../notes'},miniToken)).status,400)
+    assert.equal((await viaMini(action,{module:'notes',id:'x'},miniToken)).status,400)
+  }
+  for (const moduleId of ['happyspa-bench','dashboard','tasks','projects','notes','habits','fitness','journal','finance','goals','learning','calendar','time','reminders']) {
+    const response = await viaMini('list',{module:moduleId},miniToken)
+    assert.equal(response.status,200,moduleId)
+    const summary=await response.json()
+    assert.ok(Array.isArray(summary.items))
+    if(moduleId==='happyspa-bench'){
+      assert.equal(summary.items.length,3)
+      assert.ok(summary.items[1].title.includes('待确认'))
+    }
+  }
+  for (const moduleId of ['accounts','data/export','../tasks','constructor']) {
+    assert.equal((await viaMini('list',{module:moduleId},miniToken)).status,400)
+  }
+  for (const moduleId of ['tasks','projects','reminders','calendar','notes']) {
+    const title = 'mini-test-'+moduleId
+    const saved = await viaMini('create',{module:moduleId,title,content:'A < B & C\n第二行',startDate:new Date().toISOString()},miniToken)
+    assert.equal(saved.status,200,moduleId)
+    const endpoint = ['calendar','reminders'].includes(moduleId)?'events?limit=500':moduleId
+    const response = await fetch(miniRoot+'api/'+endpoint,{headers:ownerMiniHeaders})
+    const items = await response.json()
+    const created = (items.events||items).find(x=>x.title===title||x.name===title)
+    assert.ok(created,moduleId+' visible in web app')
+    const nativeList = await (await viaMini('list',{module:moduleId},miniToken)).json()
+    assert.ok(nativeList.items.some(x=>x.id===created.id && !('content' in x)),moduleId+' visible in mini')
+    if (moduleId==='tasks') {
+      const data={module:moduleId,id:created.id}
+      const detail=await (await viaMini('readTask',data,miniToken)).json()
+      assert.equal(detail.id,created.id)
+      assert.equal(detail.title,title)
+      assert.ok(!('timeEntries' in detail || 'dependencies' in detail || 'tags' in detail))
+      assert.equal((await viaMini('setTaskStatus',{...data,previous:'todo',status:'archived'},miniToken)).status,400)
+    }
+    if (moduleId==='notes') {
+      assert.ok(created.content.includes('&lt;'))
+      const note=await (await viaMini('readNote',{id:created.id},miniToken)).json()
+      assert.equal(note.text,'A < B & C\n第二行')
+    }
+    if (moduleId==='calendar') {
+      assert.equal((await viaMini('complete',{module:'reminders',id:created.id,done:true},miniToken)).status,400)
+      assert.ok(!(await (await viaMini('list',{module:'reminders'},miniToken)).json()).items.some(x=>x.id===created.id))
+    }
+    if (moduleId==='tasks'||moduleId==='reminders') {
+      const updated = await viaMini('complete',{module:moduleId,id:created.id,done:true},miniToken)
+      assert.equal(updated.status,200,moduleId+' update')
+      const list = await (await viaMini('list',{module:moduleId},miniToken)).json()
+      const found = list.items.find(x=>x.id===created.id)
+      assert.ok(found.status==='done'||found.completed)
+    }
+  }
   const ownerLogoutB = await fetch(`${base}/api/platform/logout`, {
     method: 'POST', headers: { ...proxyHeaders, origin, cookie: ownerCookieB },
   })
   assert.equal(ownerLogoutB.status, 204)
+  assert.equal((await viaMini('list',{module:'tasks'},miniToken)).status,401)
+  assert.equal((await viaMini('readTask',{module:'tasks',id:'x'},miniToken)).status,401)
+  assert.equal((await viaMini('setTaskStatus',{module:'tasks',id:'x'},miniToken)).status,401)
   assert.match(ownerLogoutB.headers.get('set-cookie') || '', /Max-Age=0/)
   // The exact logged-out token is rejected; the sibling session stays valid.
   assert.equal((await fetch(`${base}/api/platform/session`, { headers: { ...proxyHeaders, cookie: ownerCookieB } })).status, 401)

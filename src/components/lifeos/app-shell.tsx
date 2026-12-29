@@ -267,6 +267,18 @@ export function AppShell() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cloudState])
 
+  // The authenticated gateway validates each mini-program destination.
+  useEffect(() => {
+    if (cloudState !== 'ready' || !setupComplete) return
+    const location = new URL(window.location.href)
+    const target = location.searchParams.get('mini')
+    if (!target || !Object.prototype.hasOwnProperty.call(moduleComponents, target)) return
+    location.searchParams.delete('mini')
+    window.history.replaceState(window.history.state, '', location.pathname + location.search + location.hash)
+    setMobileSidebarOpen(false)
+    setActiveModule(target as ModuleId)
+  }, [cloudState, setupComplete, setActiveModule, setMobileSidebarOpen])
+
   // Register global keyboard shortcuts
   useKeyboardShortcuts()
 

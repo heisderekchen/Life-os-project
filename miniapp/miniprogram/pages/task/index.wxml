@@ -1,0 +1,31 @@
+<view class="page">
+  <view class="row">
+    <view class="label">我的任务</view>
+    <view wx:if="{{connected && !saving && !loading}}" class="link" bindtap="refresh">刷新</view>
+  </view>
+  <view wx:if="{{loading}}" class="empty">正在读取任务…</view>
+  <view wx:if="{{error}}" class="warn">{{error}}</view>
+  <button wx:if="{{!connected}}" class="secondary" bindtap="connect">重新连接工作台</button>
+  <block wx:if="{{task}}">
+    <view class="hero">
+      <view class="row"><text class="badge">{{task.label}}</text><text class="date">优先级 · {{task.priority}}</text></view>
+      <view class="task-title">{{task.title}}</view>
+      <view wx:if="{{task.project}}" class="date url">{{task.project}}</view>
+    </view>
+    <view class="card">
+      <view class="label">任务说明</view>
+      <text class="task-text" user-select="true">{{task.description || '暂无说明'}}</text>
+      <view wx:if="{{task.truncated}}" class="sub">已显示前 10000 字，完整说明请在电脑工作台查看。</view>
+      <view class="sub">截止时间　{{task.due || '未设置'}}</view>
+      <view wx:if="{{task.completed}}" class="sub">完成时间　{{task.completed}}</view>
+    </view>
+    <view class="section" wx:if="{{task.writable}}">
+      <view class="label">{{saving?'正在确认状态…':'更新进度'}}</view>
+      <view class="row">
+        <button wx:for="{{progress}}" wx:key="id" class="phase {{task.status===item.id?'current':''}}"
+          disabled="{{saving || task.status===item.id}}" data-status="{{item.id}}" bindtap="changeStatus">{{item.label}}</button>
+      </view>
+    </view>
+    <view wx:else class="copy">此任务当前仅可查看。</view>
+  </block>
+</view>

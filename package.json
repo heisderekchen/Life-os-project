@@ -19,7 +19,7 @@
     "typecheck": "tsc --noEmit",
     "next:start": "next start",
     "lint": "eslint .",
-    "test": "vitest run",
+    "test": "vitest run && node --test miniapp/tests/native.test.cjs deploy/parallel-domain/worker.test.mjs",
     "test:watch": "vitest",
     "test:e2e": "playwright test --timeout=20000",
     "test:e2e:ui": "playwright test --ui",

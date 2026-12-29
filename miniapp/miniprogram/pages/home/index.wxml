@@ -1,0 +1,19 @@
+<view class="page">
+  <view class="hero">
+    <view class="row"><text class="date">{{date}}</text><text class="badge" bindtap="connect">{{connected?'已连接 · 管理':'连接快捷功能'}}  ›</text></view>
+    <view class="heading">我的工作台</view>
+    <view class="hero-link" bindtap="open" data-id="tasks">查看我的任务 <text>›</text></view>
+  </view>
+  <input class="search" type="text" placeholder="搜索任务、笔记、经营等功能" confirm-type="search" bindinput="search" />
+  <view wx:for="{{groups}}" wx:key="title" wx:for-item="group" class="section">
+    <view class="label">{{group.title}}</view>
+    <view class="grid">
+      <view wx:for="{{group.items}}" wx:key="id" class="tile" hover-class="pressed" bindtap="open" data-id="{{item.id}}">
+        <view class="row"><text class="name">{{item.name}}</text><text class="arrow">{{item.native?'›':'↗'}}</text></view>
+        <view class="sub">{{item.detail}}</view>
+      </view>
+    </view>
+  </view>
+  <view wx:if="{{!groups.length}}" class="empty">没有匹配的功能</view>
+  <view class="foot">↗ 仅网页版可用，点按查看网址</view>
+</view>

@@ -105,7 +105,7 @@ def main():
     args = parser.parse_args()
     target = urlparse(args.origin)
     if (target.path or target.params or target.query or target.fragment or target.username
-            or not (args.origin == 'https://happyspa.studio'
+            or not (args.origin in ('https://happyspa.studio', 'https://heisderek.com')
                     or target.scheme == 'http' and target.hostname == '127.0.0.1')):
         parser.error('Use the myOS origin or an explicit local loopback port')
     token = os.environ.pop('MYOS_PROMOTION_SYNC_TOKEN', '')

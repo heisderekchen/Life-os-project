@@ -45,6 +45,10 @@ const eslintConfig = [...nextCoreWebVitals, ...nextTypescript, {
     "no-useless-escape": "off",
   },
 }, {
+  // WeChat's native module loader and the Node adapter tests use CommonJS.
+  files: ["miniapp/**/*.js", "miniapp/**/*.cjs"],
+  rules: { "@typescript-eslint/no-require-imports": "off" }
+}, {
   ignores: ["node_modules/**", ".next/**", "out/**", "build/**", "next-env.d.ts", "examples/**", "skills"]
 }];
 

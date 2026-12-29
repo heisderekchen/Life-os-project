@@ -1,0 +1,1 @@
+App({ onShow() { wx.hideShareMenu() } })
