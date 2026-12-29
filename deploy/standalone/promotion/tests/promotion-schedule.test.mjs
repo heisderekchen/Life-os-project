@@ -764,3 +764,40 @@ test('a later manual pause cannot reuse a protection stop even if control missed
     await read('10:18:03');
     assert.equal(await check(),null);
 });
+
+for(const state of ['阻塞','clock skew','post-start timeout']){
+    test('only elapsed time qualifies for stale recovery: '+state,async t=>{
+        const {app,save,clock,rows,observe,receipt,poll,control}=await setup(t);
+        rows.standard.windows=[];
+        await save();
+        clock('10:15:00');await observe(200);await receipt(await poll());
+        if(state==='post-start timeout'){
+            clock('10:15:04');
+            const sync='/api/daily-operations/sync?task=';
+            const auth={as:'anonymous',bearer:app.env.DAILY_OPERATIONS_SYNC_TOKEN};
+            const id=(await app.post(sync+'poll',{},auth)).body.requestId;
+            assert.ok(id);
+            assert.equal((await app.post(sync+'failed',{},{...auth,headers:{'X-Verification-Id':id}})).status,200);
+            clock('10:16:30');
+        }else{
+            clock('10:15:05');
+            await observe(300,'推广中','已暂停',1200,0,state==='阻塞'?'阻塞':'进行中');
+            if(state==='clock skew')clock('10:15:03');
+        }
+        const stop=await poll();
+        assert.equal(stop.target,'已暂停');
+        const result=await control('result',{id:stop.id,channel:'fast',status:stop.target,state:'verified',pauseConfirmed:true});
+        assert.equal(result.status,200);
+        const armed=app.row('SELECT confirmed FROM promotion_recovery_starts WHERE pause_id=?',stop.id);
+        if(state!=='post-start timeout'){
+            assert.equal(armed,undefined);
+            return;
+        }
+        assert.equal(armed.confirmed,1);
+        const check=async()=>(await control('poll',{device:ready})).body.job;
+        clock('10:16:36');await observe(330);assert.equal(await check(),null);
+        clock('10:17:06');assert.equal(await check(),null);
+        clock('10:17:12');await observe(330);
+        assert.equal((await check()).target,'推广中');
+    });
+}
