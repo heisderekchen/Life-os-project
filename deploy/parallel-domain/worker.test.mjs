@@ -18,7 +18,7 @@ test('route limits, HTTPS, same-origin, cookie filtering and redirect', async ()
   for (const origin of [source,'null','https://other.test',undefined]) {
     assert.equal((await serve(new Request(site+'/api/platform/login',{method:'POST',headers:origin?{origin}:{}}), null)).status,403)
   }
-  const req = new Request(site+'/workbench/?p=2',{headers:{cookie:'other=1; happyspa_personal_workbench=fixture', 'x-forwarded-host':'other.test'}})
+  const req = new Request(site+'/workbench/?p=2',{headers:{cookie:'other=1; happyspa_personal_workbench=fixture', 'x-forwarded-host':'other.test','x-myos-entry-host':'happyspa.studio'}})
   let observed
   const res = await serve(req,async (url,init)=>{
     observed={url,init}
@@ -27,6 +27,7 @@ test('route limits, HTTPS, same-origin, cookie filtering and redirect', async ()
   assert.equal(observed.url,source+'/workbench/?p=2')
   assert.equal(observed.init.headers.get('cookie'),'happyspa_personal_workbench=fixture')
   assert.equal(observed.init.headers.has('x-forwarded-host'),false)
+  assert.equal(observed.init.headers.get('x-myos-entry-host'),'heisderek.com')
   assert.equal(observed.init.redirect,'manual')
   assert.equal(res.headers.get('location'),site+'/workspaces/?x=1')
   assert.match(res.headers.get('cache-control'),/no-store/)
@@ -39,7 +40,7 @@ async function freePort(){
   await new Promise(resolve=>s.close(resolve))
   return String(port)
 }
-test('standalone myOS SQLite login, private state and session revocation',async t=>{
+async function startGateway(t,publicOrigin){
   const dir=mkdtempSync(join(tmpdir(),'myos-domain-'))
   const port=await freePort()
   const base='http://127.0.0.1:'+port
@@ -52,7 +53,7 @@ test('standalone myOS SQLite login, private state and session revocation',async 
       PERSONAL_WORKBENCH_ENTRY_KEY:'test-only-entry-key',PERSONAL_WORKBENCH_OWNER_SETUP_ENABLED:'true',
       PERSONAL_WORKBENCH_OWNER_SETUP_GRANT:'v2.production.'+(Math.floor(Date.now()/1000)+1200)+'.'+setupKey,
       GATEWAY_PORT:port,NEXT_PORT:await freePort(),NEXT_ROOT:dir,LIFEOS_LISTEN_HOST:'127.0.0.1',
-      LIFEOS_PUBLIC_ORIGIN:base.replace('http:','https:'),TRUSTED_PROXY_IP:'127.0.0.1',LIFEOS_RECURRENCE_ENABLED:'false'}
+      LIFEOS_PUBLIC_ORIGIN:publicOrigin ?? base.replace('http:','https:'),TRUSTED_PROXY_IP:'127.0.0.1',LIFEOS_RECURRENCE_ENABLED:'false'}
   })
   t.after(async()=>{child.kill();await delay(200);rmSync(dir,{recursive:true,force:true})})
   for(let n=0;n<80;n++){
@@ -60,6 +61,33 @@ test('standalone myOS SQLite login, private state and session revocation',async 
     try{if((await fetch(base+'/internal/health')).ok)break}catch{}
     await delay(100)
   }
+  return {base,setupKey,password}
+}
+
+test('only the HappySpa login page links its sponsor ICP number to MIIT', async t=>{
+  const {base}=await startGateway(t,source)
+  const proxyHeaders={'x-forwarded-host':'happyspa.studio'}
+  for(const path of ['/','/workbench/']){
+    const direct=await fetch(base+path,{headers:proxyHeaders})
+    assert.equal(direct.status,200)
+    const html=await direct.text()
+    assert.equal(html.match(/粤ICP备/g)?.length,1)
+    assert.ok(html.includes('<footer><a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">粤ICP备2026100166号</a></footer>'))
+    const parallel=await serve(new Request(site+path),(_url,{headers})=>{
+      headers.set('x-forwarded-host','happyspa.studio')
+      return fetch(base+path,{headers})
+    })
+    assert.equal(parallel.status,200)
+    assert.doesNotMatch(await parallel.text(),/粤ICP备|beian[.]miit[.]gov[.]cn/)
+  }
+  const explicitPort=await fetch(base+'/',{headers:{'x-forwarded-host':'HappySpa.studio:443, proxy.local'}})
+  assert.match(await explicitPort.text(),/粤ICP备2026100166号/)
+  const alternate=await fetch(base+'/',{headers:{'x-forwarded-host':'heisderek.com'}})
+  assert.doesNotMatch(await alternate.text(),/粤ICP备/)
+})
+
+test('standalone myOS SQLite login, private state and session revocation',async t=>{
+  const {base,setupKey,password}=await startGateway(t)
   const call=(path,init)=>serve(new Request(site+path,init), (url,opts)=>{
     if(new URL(url).origin!==source) throw Error('wrong upstream')
     opts.headers.set('x-forwarded-proto','https')

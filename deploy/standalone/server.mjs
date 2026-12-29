@@ -373,7 +373,21 @@ function proxyToNext(req, res) {
   req.pipe(upstream)
 }
 
-function sendLoginPage(res, status = 200, error = '') {
+// Guangdong displays the sponsor ICP number, without the individual website suffix.
+const HAPPYSPA_FOOTER_STYLE = `
+body{grid-template-rows:1fr auto;min-height:100dvh}
+footer{padding:8px 0 max(12px,env(safe-area-inset-bottom))}
+footer a{display:inline-flex;align-items:center;min-height:44px;font-size:13px;color:#aeb5c2;text-underline-offset:3px}
+footer a:hover,footer a:focus-visible{color:#f5f5f5}
+`
+const HAPPYSPA_FOOTER = '<footer><a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">粤ICP备2026100166号</a></footer>'
+function sendLoginPage(req, res, status = 200, error = '') {
+  // The parallel domain uses the same upstream Host. Only vary the page decoration.
+  const entryHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',', 1)[0].trim().toLowerCase().replace(/:443$/, '')
+  const showFooter = PUBLIC_ORIGIN === 'https://happyspa.studio'
+    && entryHost === 'happyspa.studio'
+    && !req.headers['x-myos-entry-host']
   res.writeHead(status, {
     'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
     'x-robots-tag': 'noindex, nofollow',
@@ -381,7 +395,10 @@ function sendLoginPage(res, status = 200, error = '') {
   })
   const escapedError = escapeHtml(error)
   const errorMarkup = escapedError ? '<p id="error" role="alert">' + escapedError + '</p>' : '<p id="error" role="alert"></p>'
-  res.end(LOGIN_HTML.replace('<p id="error" role="alert"></p>', errorMarkup))
+  const html = showFooter
+    ? LOGIN_HTML.replace('</style>', HAPPYSPA_FOOTER_STYLE + '</style>').replace('</main>', '</main>' + HAPPYSPA_FOOTER)
+    : LOGIN_HTML
+  res.end(html.replace('<p id="error" role="alert"></p>', () => errorMarkup))
 }
 
 const WORKSPACE_PAGE_STYLE = 'body{font:16px system-ui;background:#101216;color:#f5f5f5;display:grid;min-height:100vh;place-items:center;margin:0}.box{box-sizing:border-box;width:min(480px,calc(100% - 40px));padding:28px;border:1px solid #343842;border-radius:16px;background:#191c22}a{color:#b7f36b}h1{font-size:22px;margin:0 0 8px}li{margin:8px 0}p{color:#c4c8d0}'
@@ -466,7 +483,7 @@ async function handlePlatformRequest(req, res, requestUrl, principal) {
       return
     }
     const result = await response.json().catch(() => ({}))
-    return sendLoginPage(res, response.status, result.error || '登录失败，请检查账号和密码后重试。')
+    return sendLoginPage(req, res, response.status, result.error || '登录失败，请检查账号和密码后重试。')
   }
   return sendWebResponse(res, response, { 'cache-control': 'no-store' })
 }
@@ -665,7 +682,7 @@ async function handleHttpRequest(req, res) {
     return json(res, 404, { error: 'Not found' })
   }
   if (pathname === '/' || pathname === `${BASE_PATH}/`) {
-    if (!principal) return sendLoginPage(res)
+    if (!principal) return sendLoginPage(req, res)
     if (moduleAuth) {
       if (pathname === '/') { res.writeHead(308, { location: `${BASE_PATH}/` }); res.end(); return }
       return proxyToNext(req, res)
