@@ -599,6 +599,9 @@ export async function pollControl(page,options) {
             attempt=>send('check',{id:job.id,channel:job.channel,target:'已暂停',attempt}));
     trace(result.state);
     const receipt={id:job.id,channel:job.channel,...result};
+    // Finding an already paused plan is not evidence that we paused it.
+    if(job.scheduled && job.target==='已暂停' && result.state==='verified' &&
+       steps.includes('click_dispatched') && steps.includes('pause_confirm_dispatched'))receipt.pauseConfirmed=true;
     if(queue){
         if(result.state!=='verified'){
             receipt.reason=old?'expired':steps.includes('guard_storage_error')?'storage':

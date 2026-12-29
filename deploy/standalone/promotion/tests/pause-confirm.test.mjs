@@ -85,6 +85,7 @@ for(const [channel,html,button] of [['fast',fast,'仍要暂停'],['standard',sta
         const f=fixture(channel,html);
         assert.equal((await f.run()).state,'verified',f.events.join(','));
         assert.deepEqual(f.actions,['暂停',button]);
+        assert.ok(f.events.includes('click_dispatched') && f.events.includes('pause_confirm_dispatched'));
         assert.deepEqual(f.attempts,[]);
     });
 }

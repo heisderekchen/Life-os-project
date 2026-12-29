@@ -129,3 +129,66 @@ CREATE TABLE IF NOT EXISTS promotion_redemptions (
     as_of TEXT NOT NULL,
     payload TEXT NOT NULL CHECK (json_valid(payload))
 );
+
+-- Only the last two completed collector leases are evidence for resuming a
+-- stale-data stop. The source and verification are committed in one transaction.
+CREATE TABLE IF NOT EXISTS promotion_recovery_reads (
+    request_id TEXT PRIMARY KEY NOT NULL,
+    requested_ms INTEGER NOT NULL,
+    captured_ms INTEGER NOT NULL UNIQUE,
+    facts TEXT NOT NULL CHECK(json_valid(facts))
+);
+CREATE TRIGGER IF NOT EXISTS promotion_recovery_verified
+AFTER UPDATE OF state ON promotion_verification
+WHEN OLD.state='running' AND NEW.state='verified' AND OLD.request_id=NEW.request_id
+BEGIN
+    INSERT INTO promotion_recovery_reads
+    SELECT NEW.request_id, NEW.requested_ms, captured_at,
+        json_object('fast', json_object('last',json_extract(payload,'$.flows[0].last'),
+            'state',json_extract(payload,'$.flows[0].state'),
+            'status',json_extract(payload,'$.flows[0].metrics.status'),
+            'spent',json_extract(payload,'$.flows[0].metrics.spent'),
+            'budget',json_extract(payload,'$.flows[0].metrics.budget')),
+            'standard',json_object('last',json_extract(payload,'$.flows[1].last'),
+            'state',json_extract(payload,'$.flows[1].state'),
+            'status',json_extract(payload,'$.flows[1].metrics.status'),
+            'spent',json_extract(payload,'$.flows[1].metrics.spent'),
+            'budget',json_extract(payload,'$.flows[1].metrics.budget')))
+    FROM daily_operations_source WHERE id=1 AND json_extract(payload,'$.verificationId')=NEW.request_id;
+    DELETE FROM promotion_recovery_reads WHERE captured_ms NOT IN (
+        SELECT captured_ms FROM promotion_recovery_reads ORDER BY captured_ms DESC LIMIT 2);
+END;
+CREATE TRIGGER IF NOT EXISTS promotion_recovery_reset
+AFTER UPDATE ON promotion_verification
+WHEN NEW.state='failed' OR (OLD.state='running' AND OLD.request_id<>NEW.request_id)
+BEGIN
+    DELETE FROM promotion_recovery_reads;
+END;
+CREATE TRIGGER IF NOT EXISTS promotion_recovery_import
+AFTER UPDATE OF payload ON daily_operations_source
+WHEN json_extract(NEW.payload,'$.verificationId') IS NULL
+BEGIN
+    DELETE FROM promotion_recovery_reads;
+END;
+
+-- A verified stale stop can authorize at most one automatic recovery.
+CREATE TABLE IF NOT EXISTS promotion_recovery_starts (
+    pause_id TEXT NOT NULL PRIMARY KEY REFERENCES promotion_commands(request_id),
+    request_id TEXT UNIQUE REFERENCES promotion_commands(request_id),
+    confirmed INTEGER NOT NULL DEFAULT 0 CHECK(confirmed IN (0,1)),
+    first_read TEXT,
+    second_read TEXT
+);
+
+-- Once the merchant has been seen active again, a later pause belongs to
+-- someone else. Do not re-use an older stop even if polling missed the change.
+CREATE TRIGGER IF NOT EXISTS promotion_recovery_superseded
+AFTER UPDATE OF payload ON daily_operations_source
+BEGIN
+    UPDATE promotion_recovery_starts SET confirmed=0
+    WHERE confirmed=1 AND request_id IS NULL AND pause_id IN (
+        SELECT request_id FROM promotion_commands
+        WHERE business_date=json_extract(NEW.payload,'$.day') AND completed_ms<NEW.captured_at
+        AND json_extract(NEW.payload,CASE channel WHEN 'fast' THEN '$.flows[0].metrics.status'
+            ELSE '$.flows[1].metrics.status' END) IN ('推广中','已结束'));
+END;
