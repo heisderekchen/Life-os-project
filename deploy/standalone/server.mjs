@@ -364,13 +364,30 @@ async function handlePrivateApi(req, res, mappedPath, requestUrl, auth) {
   await sendWebResponse(res, response, { 'cache-control': 'no-store' })
 }
 
-function proxyToNext(req, res) {
-  const upstream = httpRequest({ hostname: '127.0.0.1', port: NEXT_PORT, path: req.url, method: req.method, headers: req.headers }, response => {
+function proxyToNext(req, res, workbenchEntry) {
+  const upstream = httpRequest({ hostname: '127.0.0.1', port: NEXT_PORT, path: workbenchEntry ?? req.url, method: req.method, headers: req.headers }, response => {
+    if (workbenchEntry) response.headers['cache-control'] = 'private, no-store'
     res.writeHead(response.statusCode || 502, response.headers)
     response.pipe(res)
   })
   upstream.on('error', () => { if (!res.headersSent) json(res, 502, { error: 'Life OS frontend unavailable' }); else res.destroy() })
   req.pipe(upstream)
+}
+
+// Both domains reach the same upstream Host. Only select presentation and
+// navigation here, never grant access based on a forwarded hostname.
+function isHappySpaEntry(req) {
+  const entryHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',', 1)[0].trim().toLowerCase().replace(/:443$/, '')
+  return PUBLIC_ORIGIN === 'https://happyspa.studio'
+    && entryHost === 'happyspa.studio'
+    && !req.headers['x-myos-entry-host']
+}
+
+function redirectEntry(req, res, location) {
+  if (isHappySpaEntry(req)) res.writeHead(307, { location, 'cache-control': 'private, no-store' })
+  else res.writeHead(308, { location })
+  res.end()
 }
 
 // Guangdong displays the sponsor ICP number, without the individual website suffix.
@@ -382,12 +399,7 @@ footer a:hover,footer a:focus-visible{color:#f5f5f5}
 `
 const HAPPYSPA_FOOTER = '<footer><a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">粤ICP备2026100166号</a></footer>'
 function sendLoginPage(req, res, status = 200, error = '') {
-  // The parallel domain uses the same upstream Host. Only vary the page decoration.
-  const entryHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
-    .split(',', 1)[0].trim().toLowerCase().replace(/:443$/, '')
-  const showFooter = PUBLIC_ORIGIN === 'https://happyspa.studio'
-    && entryHost === 'happyspa.studio'
-    && !req.headers['x-myos-entry-host']
+  const showFooter = isHappySpaEntry(req)
   res.writeHead(status, {
     'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
     'x-robots-tag': 'noindex, nofollow',
@@ -662,36 +674,38 @@ async function handleHttpRequest(req, res) {
   }
 
   if (pathname === '/workspaces' || pathname === '/workspaces/') {
-    if (!principal) { res.writeHead(308, { location: '/' }); res.end(); return }
+    if (!principal) return redirectEntry(req, res, '/')
     return sendWorkspaceList(res, env, principal)
   }
   if (pathname === '/admin' || pathname === '/admin/') {
-    if (!principal) { res.writeHead(308, { location: '/' }); res.end(); return }
+    if (!principal) return redirectEntry(req, res, '/')
     if (!isPlatformAdmin(principal)) return json(res, 404, { error: 'Not found' })
     return sendAdminPage(res, principal)
   }
   const workspacePage = pathname.match(/^\/workspace\/([a-z0-9-]{1,64})\/?$/)
   if (workspacePage) {
-    if (!principal) { res.writeHead(308, { location: '/' }); res.end(); return }
+    if (!principal) return redirectEntry(req, res, '/')
     return sendWorkspaceLanding(res, env, principal, workspacePage[1])
   }
 
-  if (pathname === BASE_PATH) {
-    if (moduleAuth) return proxyToNext(req, res)
-    if (!principal) { res.writeHead(308, { location: `${BASE_PATH}/` }); res.end(); return }
-    return json(res, 404, { error: 'Not found' })
-  }
-  if (pathname === '/' || pathname === `${BASE_PATH}/`) {
-    if (!principal) return sendLoginPage(req, res)
-    if (moduleAuth) {
-      if (pathname === '/') { res.writeHead(308, { location: `${BASE_PATH}/` }); res.end(); return }
-      return proxyToNext(req, res)
+  if (pathname === BASE_PATH || pathname === `${BASE_PATH}/`) {
+    const happySpa = isHappySpaEntry(req)
+    if (!principal) {
+      if (!happySpa && pathname === BASE_PATH) return redirectEntry(req, res, `${BASE_PATH}/`)
+      return sendLoginPage(req, res)
     }
-    if (pathname === '/') { res.writeHead(308, { location: '/workspaces/' }); res.end(); return }
-    return json(res, 404, { error: 'Not found' })
+    if (!moduleAuth) return json(res, 404, { error: 'Not found' })
+    // Next strips the trailing slash with a permanent redirect. Resolve both
+    // HappySpa aliases internally so no cached redirect can outlive a session.
+    return proxyToNext(req, res, happySpa ? BASE_PATH + requestUrl.search : undefined)
+  }
+  if (pathname === '/') {
+    if (!principal) return sendLoginPage(req, res)
+    if (!moduleAuth) return redirectEntry(req, res, '/workspaces/')
+    return redirectEntry(req, res, isHappySpaEntry(req) ? BASE_PATH : `${BASE_PATH}/`)
   }
   if (!principal) return json(res, 404, { error: 'Not found' })
-  if (moduleAuth && (pathname === `${BASE_PATH}/` || pathname.startsWith(`${BASE_PATH}/`))) return proxyToNext(req, res)
+  if (moduleAuth && pathname.startsWith(`${BASE_PATH}/`)) return proxyToNext(req, res)
   return json(res, 404, { error: 'Not found' })
 }
 
