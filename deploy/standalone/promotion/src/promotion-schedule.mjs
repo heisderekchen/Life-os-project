@@ -212,8 +212,15 @@ export async function schedulePoll(db,day,now,ttl,device=null) {
                 veto && last.actor!=='scheduler'?'manual':'boundary';
             const used=reason==='slot'?spent-initial:spent;
             const cap=reason==='platform'?m?.budget:reason==='daily'?config?.fen:slot?.fen;
+            // The legacy 'stale' reason also covers blocked and future-dated
+            // readings. Only a real 90-second expiry can authorize recovery.
+            const expired=capture<=now && checked<=now+1000 &&
+                (now-checked>=90000 || now-capture>=90000);
+            // The first post-start collection may itself be the one that failed.
+            const confirmedStart=!after && last?.target===active && last.state==='verified';
             actions.unshift({channel,target:paused,attempt:retryStop?last.attempt+1:1,
-                reason,arm:reason==='stale' && owned && same && m?.status===active &&
+                reason,arm:reason==='stale' && expired && owned && same && !check &&
+                    (m?.status===active || (m?.status===paused && confirmedStart)) &&
                     Number.isSafeInteger(spent) && spent>=initial && spent<Math.min(config.fen,m.budget,initial+slot.fen),
                 used:retryStop?last.used_fen:used,cap:retryStop?last.limit_fen:cap,
                 slotEnd:retryStop?last.slot_end:slot?.end,
