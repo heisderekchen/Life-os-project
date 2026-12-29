@@ -4,6 +4,7 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:net'
+import { request } from 'node:http'
 import { spawn } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
 import { serve } from './worker.mjs'
@@ -46,7 +47,7 @@ async function startGateway(t,publicOrigin){
   const base='http://127.0.0.1:'+port
   const setupKey=Buffer.alloc(32,9).toString('base64url')
   const password='fixture-only-password'
-  writeFileSync(join(dir,'server.js'),"require('node:http').createServer((req,res)=>res.end('test Next')).listen(+process.env.PORT,'127.0.0.1')")
+  writeFileSync(join(dir,'server.js'),"require('node:http').createServer((req,res)=>res.end('test Next '+req.url)).listen(+process.env.PORT,'127.0.0.1')")
   const child=spawn(process.execPath,[join(import.meta.dirname,'../standalone/server.mjs')],{
     stdio:'inherit',cwd:dir,env:{PATH:process.env.PATH,HOME:dir,ENVIRONMENT:'production',
       DATABASE_URL:'file:'+join(dir,'local.db'),AUTH_SECRET:'test-only-auth-secret',
@@ -84,6 +85,57 @@ test('only the HappySpa login page links its sponsor ICP number to MIIT', async 
   assert.match(await explicitPort.text(),/粤ICP备2026100166号/)
   const alternate=await fetch(base+'/',{headers:{'x-forwarded-host':'heisderek.com'}})
   assert.doesNotMatch(await alternate.text(),/粤ICP备/)
+})
+
+test('HappySpa workbench aliases never redirect to each other across login changes', async t=>{
+  const {base}=await startGateway(t,source)
+  const headers={'x-forwarded-host':'happyspa.studio'}
+  const get=(path,extra={})=>fetch(base+path,{headers:{...headers,...extra},redirect:'manual'})
+  for(const path of ['/workbench','/workbench/']){
+    const login=await get(path)
+    assert.equal(login.status,200)
+    assert.match(login.headers.get('cache-control'),/no-store/)
+    assert.match(await login.text(),/粤ICP备2026100166号/)
+  }
+  for(const path of ['/admin/','/workspace/demo/','/workspaces/']){
+    const redirect=await get(path)
+    assert.equal(redirect.status,307)
+    assert.equal(redirect.headers.get('location'),'/')
+    assert.match(redirect.headers.get('cache-control'),/no-store/)
+  }
+  // Use a loopback HTTP request so the gateway sees its configured Host.
+  const cookie=await new Promise((resolve,reject)=>{
+    const req=request(base+'/api/personal-workbench/entry',{method:'POST',headers:{
+      host:'happyspa.studio',origin:source,'x-forwarded-proto':'https','content-type':'application/json',
+    }},res=>{
+      res.resume()
+      if(res.statusCode!==204) return reject(new Error('Fixture login failed: '+res.statusCode))
+      resolve(res.headers['set-cookie']?.[0].split(';')[0])
+    })
+    req.on('error',reject)
+    req.end(JSON.stringify({key:'test-only-entry-key'}))
+  })
+  assert.ok(cookie)
+  const home=await get('/',{cookie})
+  assert.equal(home.status,307)
+  assert.equal(home.headers.get('location'),'/workbench')
+  assert.match(home.headers.get('cache-control'),/no-store/)
+  for(const path of ['/workbench','/workbench/']){
+    const page=await get(path+'?view=tasks&filter=a%2Fb',{cookie})
+    assert.equal(page.status,200)
+    assert.match(page.headers.get('cache-control'),/no-store/)
+    assert.equal(await page.text(),'test Next /workbench?view=tasks&filter=a%2Fb')
+    assert.equal((await get(path,{cookie:'happyspa_personal_workbench=expired'})).status,200)
+  }
+  const parallel=(path,init)=>serve(new Request(site+path,init),(_url,opts)=>
+    get(path,Object.fromEntries(opts.headers)))
+  for(const [path,init] of [['/workbench',{}],['/',{headers:{cookie}}]]){
+    const redirect=await parallel(path,init)
+    assert.equal(redirect.status,307)
+    assert.equal(redirect.headers.get('location'),site+'/workbench/')
+    assert.equal(redirect.headers.get('cache-control'),'private, no-store')
+  }
+  assert.equal(await (await parallel('/workbench/',{headers:{cookie}})).text(),'test Next /workbench/')
 })
 
 test('standalone myOS SQLite login, private state and session revocation',async t=>{
