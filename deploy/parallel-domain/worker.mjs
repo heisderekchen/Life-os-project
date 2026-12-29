@@ -85,7 +85,7 @@ export async function serve(request, upstream = fetch) {
   } catch {
     if (!retry) return deny(502)
   }
-  if (retry && (!response || [502, 504, 520, 522, 524].includes(response.status))) {
+  if (retry && (!response || [502, 504, 520, 522, 524, 525].includes(response.status))) {
     if (response?.body) await response.body.cancel().catch(() => {})
     try { response = await send() } catch { return deny(502) }
   }

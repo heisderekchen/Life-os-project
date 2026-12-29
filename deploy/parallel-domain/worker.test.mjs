@@ -161,3 +161,14 @@ test('narrow native exceptions and isolated cookie paths',async()=>{
   }
   assert.equal((await serve(new Request(site+feed+'?a'),null)).status,404)
 })
+
+test('transient TLS failures retry only safe reads with full certificate validation', async()=>{
+  let attempts=0
+  const tls=async()=>new Response(null,{status:++attempts===1?525:200})
+  assert.equal((await serve(new Request(site+'/fashion/'),tls)).status,200)
+  assert.equal(attempts,2)
+  attempts=0
+  const login=new Request(site+'/api/platform/login',{method:'POST',headers:{origin:site},body:'fixture'})
+  assert.equal((await serve(login,tls)).status,525)
+  assert.equal(attempts,1)
+})
