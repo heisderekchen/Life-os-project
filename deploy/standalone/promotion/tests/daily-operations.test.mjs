@@ -362,3 +362,56 @@ test('an intervening import cannot be lost between reading history and saving a 
     assert.equal((await app.post(sync,body,collector(id))).status,200);
     assert.deepEqual((await app.get(route)).body.plan.hourly.daily,concurrent.hourly.daily);
 });
+
+const archivePath = sync + '?task=ad-history';
+const historyPath = route + '?adHistory=all';
+const adDay = (day,n=1) => {
+    const series = {clicks:Array(24).fill(n),spent:Array(24).fill(n*125)};
+    return {day,fast:series,standard:series};
+};
+
+test('collector backfill is isolated, immutable by plan and accessible only to the owner',async()=>{
+    const app=appWithSync(), day=addDays(shopDate(),-222);
+    const input={partialAds:[{...adDay(day),standard:null}]};
+    const send=body=>app.post(archivePath,body,{bearer});
+    assert.equal((await app.post(archivePath,input)).status,403);
+    assert.equal((await app.get(historyPath,{as:'anonymous',bearer})).status,401);
+    assert.equal((await app.post(archivePath,input,{bearer,headers:{'X-Verification-Id':'invalid'}})).status,400);
+    assert.deepEqual((await send(input)).body,{added:1,matched:0,conflicts:[]});
+    assert.equal((await app.get(historyPath)).body.partialAds[0].standard,null);
+    assert.deepEqual((await send(input)).body,{added:0,matched:1,conflicts:[]});
+    assert.deepEqual((await send({ads:[adDay(day,2)]})).body,
+        {added:1,matched:0,conflicts:[{day,channel:'fast'}]});
+    const stored=(await app.get(historyPath)).body;
+    assert.equal(stored.partialAds,undefined);
+    assert.deepEqual(stored.ads,[{day,fast:adDay(day).fast,standard:adDay(day,2).standard}]);
+    for (const table of ['daily_operations_source','daily_operations_drafts','promotion_verification','promotion_commands']) {
+        assert.equal(app.row('SELECT count(*) AS n FROM '+table).n,0);
+    }
+});
+
+test('90 days per upload, unlimited archive, compact board, no fake zero or stale import',async()=>{
+    const app=appWithSync(), body=sample(), send=data=>app.post(archivePath,data,{bearer});
+    const days=Array.from({length:270},(_,i)=>adDay(addDays(body.day,-270+i)));
+    for(const data of [{},{ads:days.slice(0,91)},{ads:[days[0],days[0]]},
+        {ads:[adDay(body.day)]},{ads:[days[0]],flows:[]},{ads:[days[0],{...days[1],fast:null}]}]){
+        assert.equal((await send(data)).status,400);
+    }
+    assert.equal(app.row('SELECT count(*) AS n FROM promotion_ad_history').n,0);
+    for(let i=0;i<269;i+=90){
+        const batch=days.slice(i,Math.min(i+90,269));
+        assert.equal((await send({ads:batch})).body.added,batch.length*2);
+    }
+    body.hourly.ads=[days.at(-1)];
+    assert.equal((await app.post(sync,body,{bearer})).status,200);
+    body.hourly.ads=[adDay(addDays(body.day,-500))];
+    assert.equal((await app.post(sync,body,{bearer})).status,409);
+    body.capturedAt++;
+    delete body.hourly.ads;
+    assert.equal((await app.post(sync,body,{bearer})).status,200);
+    assert.deepEqual((await app.get(historyPath)).body.ads,days);
+    assert.deepEqual((await app.get(route)).body.plan.hourly.ads,days.slice(-90));
+    const copy=app.row('SELECT payload FROM daily_operations_source');
+    assert.equal((await send({ads:[days[0]]})).body.matched,2);
+    assert.deepEqual(app.row('SELECT payload FROM daily_operations_source'),copy);
+});

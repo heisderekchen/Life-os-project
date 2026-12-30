@@ -192,3 +192,11 @@ BEGIN
         AND json_extract(NEW.payload,CASE channel WHEN 'fast' THEN '$.flows[0].metrics.status'
             ELSE '$.flows[1].metrics.status' END) IN ('推广中','已结束'));
 END;
+
+-- Independent of the current verification and the collector's rolling window.
+CREATE TABLE IF NOT EXISTS promotion_ad_history (
+    business_date TEXT NOT NULL,
+    channel TEXT NOT NULL CHECK (channel IN ('fast','standard')),
+    series TEXT NOT NULL CHECK (json_valid(series)),
+    PRIMARY KEY (business_date,channel)
+) WITHOUT ROWID;
