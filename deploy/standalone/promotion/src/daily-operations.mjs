@@ -1,3 +1,4 @@
+import { archiveEntries, archiveInsert, backfill, readArchive, withArchive } from './ad-history.mjs';
 import { matchesCollector } from './collector.mjs';
 import { resolveStops } from './promotion-execution.mjs';
 import { monitorInterval,leaseMs as LEASE_MS } from './promotion-schedule.mjs';
@@ -200,6 +201,20 @@ export async function syncOperations(request, env, today) {
         return receipt;
     }
     const id = request.headers.get('X-Verification-Id');
+    if (task === 'ad-history') {
+        let entries;
+        try {
+            const raw = await request.text();
+            check(!id && bytes.encode(raw).length <= 512000);
+            const body = JSON.parse(raw);
+            check(Object.keys(body).every(k => k === 'ads' || k === 'partialAds'));
+            entries = archiveEntries(traffic({asOf:today,daily:[],samples:[],profiles:[],...body},today));
+            check(entries.length > 0);
+        } catch {
+            return json({error:'请核对广告分时历史，单批最多 90 天'},400);
+        }
+        return json(await backfill(env.DB,entries));
+    }
     if (task) return collectorTask(env.DB,today,task,id);
     let payload;
     try {
@@ -257,14 +272,18 @@ export async function syncOperations(request, env, today) {
                         'standard',json_extract(daily_operations_source.payload,'$.flows[1].metrics.spent')) END)
         WHERE excluded.captured_at > daily_operations_source.captured_at
     `).bind(payload.capturedAt, JSON.stringify(payload), ...args, prior?.captured_at??null);
-    const [saved] = id ? await env.DB.batch([upsert,
+    const entries = archiveEntries(payload.hourly);
+    const writes = [upsert];
+    if (entries.length) writes.push(archiveInsert(env.DB,entries,true));
+    if (id) writes.push(
         env.DB.prepare(`UPDATE promotion_verification SET state='verified',
             last_poll_ms=CASE WHEN last_poll_ms>=requested_ms THEN ? ELSE last_poll_ms END
             WHERE id=1
             AND EXISTS (${guard}) AND EXISTS (SELECT 1 FROM daily_operations_source
                 WHERE id=1 AND json_extract(payload,'$.verificationId')=?)`).bind(Date.now(),...args,id),
         ...resolveStops(env.DB,today,payload,Date.now())
-    ]) : [await upsert.run()];
+    );
+    const [saved] = await env.DB.batch(writes);
     return saved.meta.changes ? json({day:today}) : json({error:'已收到相同或更新的记录'},409);
 }
 
@@ -340,13 +359,19 @@ export async function dailyOperations(request, env, url, today, actor) {
     if (request.method === 'POST' && url.searchParams.has('verify')) return enqueue(db,today);
     if (request.method === 'POST') return saveDraft(request, env, today);
     if (request.method !== 'GET') return json({error:'Method not allowed'},405);
+    if (url.searchParams.get('adHistory') === 'all') {
+        const records = await readArchive(db,'',today).all();
+        return json(withArchive({asOf:today},records.results));
+    }
     const day = url.searchParams.get('day') ?? today;
     if (!dayKey(day) || day < today) return json({error:'请选择今天或未来日期'},400);
-    const [source, draft, task, trafficSnapshot] = await db.batch([
+    const oldest = new Date(Date.parse(today)-90*86400000).toISOString().slice(0,10);
+    const [source, draft, task, trafficSnapshot, archive] = await db.batch([
         db.prepare('SELECT payload FROM daily_operations_source WHERE id=1'),
         db.prepare('SELECT revision,plan FROM daily_operations_drafts WHERE business_date=?').bind(day),
         db.prepare('SELECT state,requested_ms,trigger_kind,last_poll_ms FROM promotion_verification WHERE business_date=?').bind(today),
-        db.prepare('SELECT payload FROM promotion_redemptions WHERE id=1')
+        db.prepare('SELECT payload FROM promotion_redemptions WHERE id=1'),
+        readArchive(db,oldest,today)
     ]);
     const latest = JSON.parse(source.results[0]?.payload || 'null');
     const current = latest?.day === today ? latest : null;
@@ -361,6 +386,7 @@ export async function dailyOperations(request, env, url, today, actor) {
     const plan = {day, rows, automatic, canSchedule, version:saved?.revision || 'new', mode:saved?'manual':template?'auto':'preview',
         source:saved?'工作台 已保存':template?'来自 Get2Work 今日配置':'待设置',
         hourly:current?.hourly || {asOf:today,daily:[],samples:[],profiles:[]}};
+    plan.hourly = withArchive(plan.hourly,archive.results);
     plan.hourly.redemptions = JSON.parse(trafficSnapshot.results[0]?.payload || '[]');
     if (url.searchParams.has('day')) return json(plan);
     const flows = current?.flows || [];
