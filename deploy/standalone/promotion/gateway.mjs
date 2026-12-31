@@ -2,7 +2,7 @@ import { widgetWatch, widgetSnapshot } from './src/widget-watch.mjs'
 import { redemptionIdentity, startRedemptions } from './src/redemptions.mjs'
 import { DatabaseSync } from 'node:sqlite'
 import { chmodSync, readFileSync } from 'node:fs'
-import { collectorBinding, controllerBound } from './src/collector.mjs'
+import { collectorBinding, controllerBound, multiGranted } from './src/collector.mjs'
 import { adapt } from './src/adapter.mjs'
 import { dailyOperations, syncOperations } from './src/daily-operations.mjs'
 import { json } from './src/app/response.mjs'
@@ -34,7 +34,10 @@ export function promotionModule(file,base,settings) {
     const distinct = token => token && ![settings.PROMOTION_REDEMPTIONS_TOKEN,settings.HAPPYSPA_BENCH_OUTBOX_TOKEN,settings.AUTH_SECRET,
         settings.PERSONAL_WORKBENCH_ENTRY_KEY].includes(token) ? token : undefined
     const env={
-        PROMOTION_MULTI_ENABLED:settings.MYOS_PROMOTION_MULTI_ENABLED,
+        fixedMulti:!!settings.MYOS_PROMOTION_MULTI_ENABLED,
+        get PROMOTION_MULTI_ENABLED(){
+            return settings.MYOS_PROMOTION_MULTI_ENABLED || (multiGranted(this)?'1':'0')
+        },
         fixedController:Boolean(settings.MYOS_PROMOTION_CONTROL_TOKEN),
         fixedCollector:Boolean(settings.MYOS_PROMOTION_SYNC_TOKEN),
         reservedKeys:[settings.AUTH_SECRET, settings.PERSONAL_WORKBENCH_ENTRY_KEY,

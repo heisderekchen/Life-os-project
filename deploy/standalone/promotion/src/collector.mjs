@@ -15,6 +15,11 @@ export function controllerBound(env) {
   return !env.fixedController && !!current(env.DB,true)
 }
 
+export function multiGranted(env) {
+  return !env.fixedController && !!env.DB.prepare(`SELECT 1 FROM promotion_multi_grant
+    JOIN promotion_controller_binding USING(id,revision) WHERE id=1`).first()
+}
+
 // Only the sync endpoint can use a registered machine key. No raw secret is persisted.
 export function matchesCollector(env, authorization, control=false) {
   const token = /^Bearer ([a-f0-9]{64})$/.exec(authorization)?.[1]
@@ -28,7 +33,10 @@ export async function collectorBinding(request, env, control=false, today) {
   const status = () => {
     if (fixed) return json({mode:'managed'})
     const row = current(env.DB,control)
-    return json(row ? {mode:'bound', suffix:row.fingerprint.slice(-10), revision:row.revision} : {mode:'empty'})
+    if (!row) return json({mode:'empty'})
+    const result={mode:'bound', suffix:row.fingerprint.slice(-10), revision:row.revision}
+    if(control) result.multiEnabled=env.PROMOTION_MULTI_ENABLED==='1'
+    return json(result)
   }
   if (request.method === 'GET') return status()
   if (request.method !== 'POST') return json({error:'Method not allowed'},405)
@@ -39,7 +47,24 @@ export async function collectorBinding(request, env, control=false, today) {
   const table=control ? 'promotion_controller_binding' : 'promotion_collector_binding'
   const other=control ? 'promotion_collector_binding' : 'promotion_controller_binding'
   let statement
-  if (body?.action === 'bind' && typeof body.fingerprint === 'string' &&
+  if (control && ['enableMulti','disableMulti'].includes(body?.action)) {
+    if(typeof body.revision!=='string'||Object.keys(body).length!==2)
+      return json({error:'请核对控制器绑定版本'},400)
+    if(env.fixedMulti)return json({error:'多计划权限由服务器配置管理'},409)
+    // A grant never creates a schedule, adopts a previous one or issues a recheck.
+    // Check the binding, existing live plans and pending commands in the same write.
+    const idle=`NOT EXISTS (SELECT 1 FROM daily_operations_drafts WHERE business_date>=?
+        AND json_extract(plan,'$.automatic')=1 AND json_type(plan,'$.group')='object')
+      AND NOT EXISTS (SELECT 1 FROM promotion_commands
+        WHERE state IN ('queued','running') AND requested_ms>=?)`
+    const now=Date.now()
+    const sql=body.action==='enableMulti'
+      ? `INSERT INTO promotion_multi_grant(id,revision,approved_ms)
+          SELECT id,revision,? FROM promotion_controller_binding WHERE id=1 AND revision=? AND ${idle}
+          ON CONFLICT(id) DO NOTHING`
+      : `DELETE FROM promotion_multi_grant WHERE id=1 AND revision=? AND ${idle}`
+    statement=db.prepare(sql).bind(...(body.action==='enableMulti'?[now]:[]),body.revision,today,now-90000)
+  } else if (body?.action === 'bind' && typeof body.fingerprint === 'string' &&
       /^sha256:[a-f0-9]{64}$/.test(body.fingerprint)) {
     const value = body.fingerprint.slice(7)
     if (env.reservedKeys.some(key => key === value || digest(key).toString('hex') === value))

@@ -90,6 +90,13 @@ CREATE TABLE IF NOT EXISTS promotion_controller_binding (
     revision TEXT NOT NULL
 );
 
+-- Approval belongs to one controller pairing, never to a future replacement.
+CREATE TABLE IF NOT EXISTS promotion_multi_grant (
+    id INTEGER PRIMARY KEY CHECK(id=1) REFERENCES promotion_controller_binding(id) ON DELETE CASCADE,
+    revision TEXT NOT NULL,
+    approved_ms INTEGER NOT NULL
+);
+
 -- A newly paired controller must report its own two heartbeats before it appears online.
 CREATE TRIGGER IF NOT EXISTS promotion_controller_reset AFTER INSERT ON promotion_controller_binding
 BEGIN
