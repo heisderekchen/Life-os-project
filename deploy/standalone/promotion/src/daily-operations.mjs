@@ -1,3 +1,4 @@
+import {standardSummary} from './standard-summary.mjs';
 import {extra,channels,compileGroup,groupView,publicRows,multiEnabled} from './campaigns.mjs';
 import { archiveEntries, archiveInsert, backfill, readArchive, withArchive } from './ad-history.mjs';
 import { matchesCollector } from './collector.mjs';
@@ -490,5 +491,6 @@ export async function dailyOperations(request, env, url, today, actor) {
                 failed?check.requestedAt+45000:null;
         }
     }
+    if(plan.multi.live)plan.multi.summary=standardSummary(plan,control);
     return json({day:today,flows:flows.slice(0,2),plan,control,verification:check,capturedAt});
 }

@@ -840,7 +840,8 @@ function mountDraft(slot, refreshBoard) {
       const note=slot?(m.live.group.held.includes(id)||m.live.group.paused?'暂停排期':
         !m.live.rows.standard.windows.some(w=>w.id===id)?'无时段':m.allowed?'已排期':'未授权'):
         id==='standard'&&data.automatic&&data.rows.standard.windows.length?'已排期':'未纳入';
-      const state=v?((Date.now()-Date.parse(data.day+'T'+v.last+'+08:00')>300000?'上次 ':'')+v.status)+' · '+v.last+'　'+(v.clicks??'—')+' 点击　'+price(v.spent):'今日未核实';
+      const item=m.summary?.items.find(item=>item.id===id);
+      const state=v?((Date.now()-Date.parse(data.day+'T'+v.last+'+08:00')>300000?'上次 ':'')+(item?.selected?item.phase:v.status))+' · '+v.last+'　'+(v.clicks??'—')+' 点击　'+price(v.spent)+(item?.selected?' / '+price(item.budget):''):'今日未核实';
       return '<div class="sheet-line"><b>'+name+'</b><span>'+escapeBusinessMetric(state)+'</span><span>'+note+'</span></div>'
     });
     const verified=roster.filter(p=>m.metrics?.[p[1]]).length;
@@ -1724,7 +1725,7 @@ function renderVerification(plans,outdated,missing) {
     verifySchedule.dataset.offline=!task?.background;
     const messages={
         queued:'已提交，等待采集端接收…',
-        running:(scheduled?'定时':'手动')+'核验中，正在读取经营宝两个计划…',
+        running:(scheduled?'定时':'手动')+'核验中，正在读取经营宝计划…',
         failed:'核验失败，请检查经营宝登录和数据回传。',
         timeout:'核验超时，请检查后台采集程序。'
     };
@@ -1981,6 +1982,7 @@ function managedStatus(plan,saved,control) {
     if(!saved.windows.length)return explain('今日未设置投放时段');
     if(spent>=plan.platformBudget)return explain('经营宝日限额已用完，暂不启动');
     if(spent>=saved.fen && Number.isSafeInteger(saved.fen))return explain('今日预算已用完，暂不启动');
+    if(!slot&&!confirmed)return line(next?'待投放':'今日时段已结束',nextCheck);
     if(!slot)return explain(confirmed && pause.reason==='outside'?nextCheck:'当前不在投放时段 · '+nextCheck);
     const start=Date.parse(board.day+'T'+slot.start+':00+08:00');
     if(confirmed && pause.reason==='manual' && job.requestedAt>=start)return explain('本段不再自动启动 · '+nextCheck);
@@ -1990,6 +1992,33 @@ function managedStatus(plan,saved,control) {
     return explain('当前时段 '+slot.start+'–'+slot.end+' 仍暂停，请核对经营宝',true);
 }
 
+function groupCard(summary) {
+    const items=summary.items.filter(r=>r.selected||r.phase==='推广中'||r.warning);
+    const groups=new Map();
+    for(const item of items){
+        if(!groups.has(item.phase))groups.set(item.phase,[]);
+        groups.get(item.phase).push(item.name);
+    }
+    const counts=[...groups].sort(([a],[b])=>Number(b==='推广中')-Number(a==='推广中'))
+        .map(([state,list])=>list.length+' 条'+state).join(' · ');
+    const active=groups.get('推广中')||[];
+    const next=items.filter(r=>r.phase==='待投放').sort((a,b)=>a.next.localeCompare(b.next));
+    const warnings=items.filter(r=>r.warning);
+    const details=[];
+    if(active.length)details.push('推广中　'+active.join('、'));
+    if(next.length)details.push('待投放　'+next.map(r=>r.name+' '+r.next).join('、'));
+    const stopped=items.filter(r=>r.phase!=='推广中'&&r.phase!=='待投放'&&!r.warning);
+    if(stopped.length)details.push(stopped.map(r=>r.name+' '+r.phase).join('、'));
+    if(warnings.length)details.push('需核对　'+warnings.map(r=>r.name+' '+r.phase).join('、'));
+    if(!details.length)details.push('查看各计划的实际状态和已分配预算');
+    if(summary.items.some(r=>!r.selected&&r.metrics.spent>0))details.push('消耗含未纳入排期计划的今日花费');
+    return {
+        light:'<span class="promo-state" data-light="'+(summary.active?'on':warnings.length?'off':'idle')+'"><i aria-hidden="true"></i>'+esc(counts)+'</span>',
+        body:'<span class="promo-explanation">'+details.map(line=>'<span'+(line.startsWith('需核对')?' class="promo-over"':'')+'>'+esc(line)+'</span>').join('')+'</span>',
+        button:'<button class="promo-switch" type="button" data-show-plans>计划明细 ›</button>'
+    };
+}
+
 function promotionCard(plan,showTime,saved,change) {
     const m=plan.metrics || {};
     const {percent,remaining}=promotionBudget([m]);
@@ -1997,15 +2026,15 @@ function promotionCard(plan,showTime,saved,change) {
     const rate=m.views>0 && Number.isFinite(m.clicks)?(100*m.clicks/m.views).toFixed(2)+'%':'—';
     const stats=[['曝光',qty(m.views)],['点击',qty(m.clicks)],['点击率',rate],['点击均价',yuan(m.clicks===0 && m.spent===0 ? 0 : clickCost(m))]];
     const intents=[['location-dot','查看地址',m.address],['phone','查看电话',m.calls],['ticket','查看团购',m.deals]];
-    const baseline=sameTimeAverage(adRows(board.plan?.hourly),board.day,plan);
-    const monitor=plan.id==='fast'?fastMonitor(plan,saved,remaining,change):standardMonitor(m,saved?.bids);
-    const control=planSwitch(plan,remaining);
-    const hold=board.control?.holds?.[plan.id];
+    const baseline=plan.summary?'':sameTimeAverage(adRows(board.plan?.hourly),board.day,plan);
+    const monitor=plan.summary?'':plan.id==='fast'?fastMonitor(plan,saved,remaining,change):standardMonitor(m,saved?.bids);
+    const control=plan.summary?groupCard(plan.summary):planSwitch(plan,remaining);
+    const hold=!plan.summary&&board.control?.holds?.[plan.id];
     return `<div class="promo-card${hold?' pause-alert':''}" data-plan="${plan.id}">
         <button type="button" data-channel-view="${plan.id}" aria-pressed="${plan.id===channel}" aria-controls="operationsDetail">
         <span class="promo-head"><strong>${plan.title}</strong>${control.light}</span>
         ${hold?`<span class="pause-result">${hold==='active'?'暂停未生效':'暂停待确认'} · 请核对经营宝</span>`:''}
-        ${managedStatus(plan,saved,control)}
+        ${control.body??managedStatus(plan,saved,control)}
         ${showTime?'<small>'+(plan.last==='暂无'?'尚未核验':esc(plan.last)+' 核验')+'</small>':''}
         <span class="promo-use">
             <span class="promo-ring" style="--use:${Math.min(100,percent||0)}%"><b>${usage}</b><small>预算使用</small></span>
@@ -2013,7 +2042,7 @@ function promotionCard(plan,showTime,saved,change) {
                 <span>消耗 <strong>${yuan(m.spent)}</strong></span>
                 <span>配置预算 ${yuan(m.budget)}</span>
                 <span class="${remaining<0?'promo-over':''}">${remaining<0?'超出预算 '+yuan(-remaining):'预算剩余 '+yuan(remaining)}</span>
-                <span class="promo-cap">经营宝限额 ${yuan(plan.platformBudget)}</span>
+                <span class="promo-cap">${plan.summary?'已选 '+plan.summary.items.filter(r=>r.selected).length+' 条计划':'经营宝限额 '+yuan(plan.platformBudget)}</span>
             </span>
             <span class="promo-stats">${stats.map(([title,value])=>`<span>${title}<b>${value}</b></span>`).join('')}</span>
         </span>
@@ -2025,6 +2054,11 @@ function promotionCard(plan,showTime,saved,change) {
     </button>${control.button}</div>`;
 }
 overview.onclick=event=>{
+    if(event.target.closest('[data-show-plans]')){
+        const list=document.querySelector('.campaign-list');
+        if(list){list.open=true;list.querySelector('summary').focus();list.scrollIntoView({block:'center'})}
+        return;
+    }
     const button=event.target.closest('[data-control]');
     if (button) return askControl(button);
     const id=event.target.closest('[data-channel-view]')?.dataset.channelView;
@@ -2061,10 +2095,10 @@ function paintPromotion() {
         plan.metrics=configuredMetrics(plan.metrics,board.plan,plan.id,board.day);
     }
     const savedRows=board.plan?.mode==='manual' && board.plan.day===board.day ? board.plan.rows : null;
-    const live=board.plan.multi?.live;
-    const totals=promotionBudget(live?[plans[0].metrics,...['standard','massage_morning','massage_midday','massage_evening','fascia','spa']
-        .map((id,i)=>({...board.plan.multi.metrics?.[id],budget:i===0?live.rows.standard.fen:0}))]:plans.map(p=>p.metrics||{}));
-    if(live)plans[1].title='标准版 · 原按摩';
+    const summary=board.plan.multi?.summary;
+    if(summary)Object.assign(plans[1],{title:'标准版',summary,metrics:{...summary.totals,status:summary.status},
+        last:summary.last||'暂无',state:summary.uncertain?'数据陈旧':'进行中'});
+    const totals=promotionBudget(plans.map(p=>p.metrics||{}));
     const row=plans.find(p=>p.id===channel);
     const m=row.metrics || {};
     const outdated=plans.filter(p=>p.state==='数据陈旧').map(p=>p.title);
@@ -2086,6 +2120,12 @@ function paintPromotion() {
         ${plans.map(plan=>promotionCard(plan,plans[0].last!==plans[1].last,savedRows?.[plan.id],board.fastChange)).join('')}`);
     if (controlFocus) overview.querySelector('[data-control="'+controlFocus+'"]')?.focus({preventScroll:true});
     if (focus) overview.querySelector('[data-channel-view="'+focus+'"]')?.focus({preventScroll:true});
+    if(row.summary){
+        updateSections(detail,`<section class="standard-breakdown"><h3>标准版计划明细</h3>
+            ${row.summary.items.map(r=>`<div><strong>${esc(r.name)}</strong><span>${esc(r.phase)}${r.selected?'':' · 未纳入'}</span>
+                <span>${qty(r.metrics.views)} 曝光 · ${qty(r.metrics.clicks)} 点击</span><span>消耗 ${yuan(r.metrics.spent)}${r.selected?' / '+yuan(r.budget):''}</span></div>`).join('')}</section>`);
+        return;
+    }
     updateSections(detail,`
         <section>
             <h3>${row.title}</h3>

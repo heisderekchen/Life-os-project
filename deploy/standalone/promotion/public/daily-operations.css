@@ -996,3 +996,7 @@ h2 {font-size:25px;letter-spacing:-.02em}
 @container plan (width < 370px){
   #dailyOperationsPage .multi-plan .plan-slots .link-plan{grid-template-columns:minmax(0,1fr) auto 61px 10px;font-size:12px;padding-inline:5px}
 }
+
+#dailyOperationsPage .standard-breakdown{grid-column:1/-1}
+.standard-breakdown>div{display:grid;grid-template-columns:1fr 1fr 1.4fr 1.4fr;gap:6px 12px;padding:12px 0;border-top:1px solid #dbe6ec;font-size:14px;font-variant-numeric:tabular-nums}
+@media(max-width:700px){.standard-breakdown>div{grid-template-columns:1fr 1fr}}
