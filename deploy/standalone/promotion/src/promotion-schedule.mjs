@@ -1,5 +1,5 @@
 // Only a capable miniDesktop poll may claim scheduled work. No timers in the UI.
-const channels=['fast','standard'];
+import {channels,extra,compatible,groupRemaining} from './campaigns.mjs';
 const active='推广中', paused='已暂停';
 const at=(day,time)=>Date.parse(day+'T'+time+':00+08:00');
 
@@ -22,6 +22,7 @@ export function monitorInterval(day,now,plan,flows,runs,holds={}) {
     let interval=Infinity;
     for(const channel of channels){
         const config=plan[channel];
+        if(!config)continue;
         const slot=currentSlot(day,config,now);
         const preflight=config.windows.some(w=>at(day,w.start)>now && at(day,w.start)-now<=30000);
         if(holds[channel]){interval=Math.min(interval,45000);continue}
@@ -56,12 +57,9 @@ export function latestCommands(db,since) {
         LEFT JOIN promotion_recovery_starts eligible ON eligible.pause_id=c.request_id AND eligible.request_id IS NULL AND eligible.confirmed=1
         LEFT JOIN promotion_recovery_starts started ON started.request_id=c.request_id
         WHERE c.rowid IN (
-            SELECT (SELECT rowid FROM promotion_commands WHERE business_date>=? AND channel='fast'
-                    ORDER BY business_date DESC,requested_ms DESC LIMIT 1)
-            UNION ALL
-            SELECT (SELECT rowid FROM promotion_commands WHERE business_date>=? AND channel='standard'
-                    ORDER BY business_date DESC,requested_ms DESC LIMIT 1)
-        ) ORDER BY requested_ms DESC`).bind(since,since);
+            ${channels.map(()=>`SELECT (SELECT rowid FROM promotion_commands WHERE business_date>=? AND channel=?
+                    ORDER BY business_date DESC,requested_ms DESC LIMIT 1)`).join(' UNION ALL ')}
+        ) ORDER BY requested_ms DESC`).bind(...channels.flatMap(key=>[since,key]));
 }
 
 // A poll is not a reading. Both leases must start after the confirmed stop
@@ -96,7 +94,7 @@ function canResume({last,day,now,channel,run,slot,config,collector,snapshot,read
     return true;
 }
 
-export async function schedulePoll(db,day,now,ttl,device=null) {
+export async function schedulePoll(db,day,now,ttl,device=null,multi=false) {
     const yesterday=new Date(at(day,'00:00')).toISOString().slice(0,10);
     const [,saved,source,agent,history,runs,checks]=await db.batch([
         db.prepare(`INSERT INTO promotion_schedule_agent VALUES(1,?) ON CONFLICT(id)
@@ -116,6 +114,7 @@ export async function schedulePoll(db,day,now,ttl,device=null) {
     const draft=saved.results[0], plan=JSON.parse(draft?.plan||'null');
     const snapshot=source.results[0];
     const flows=JSON.parse(snapshot?.flows||'[]');
+    const remaining=groupRemaining(plan?.group,flows,day,now);
     const collector=agent.results[0];
     const reads=history.results.some(row=>row.recoverable)
         ? (await db.prepare('SELECT * FROM promotion_recovery_reads ORDER BY captured_ms').all()).results : [];
@@ -127,7 +126,8 @@ export async function schedulePoll(db,day,now,ttl,device=null) {
     const holds={},currentRuns={};
     let followUp=false;
     for(const channel of channels){
-        const config=plan?.automatic && plan[channel].windows.length?plan[channel]:null;
+        if(extra.includes(channel)&&typeof device?.[channel]!=='boolean')continue;
+        const config=plan?.automatic && plan[channel]?.windows.length?plan[channel]:null;
         const slot=currentSlot(day,config,now);
         const start=slot && at(day,slot.start);
         const last=history.results.find(r=>r.channel===channel);
@@ -193,7 +193,8 @@ export async function schedulePoll(db,day,now,ttl,device=null) {
         // Moving the window or re-opening it must not grant a second allowance.
         // For an active plan with no start reading, count all known daily spend.
         const initial=same || overlap ? run.initial_fen : running ? 0 : spent;
-        const limit=known && slot?Math.min(config.fen,m.budget,initial+slot.fen):0;
+        const shared=channel==='fast'?Infinity:remaining;
+        const limit=known && slot?Math.min(config.fen,m.budget,initial+slot.fen,spent+shared):0;
         const safe=known && spent<limit && spent>=initial;
         const wasStopped=last?.target===paused && last.requested_ms>=start;
         const adjacent=wasStopped && last.actor==='scheduler' && last.state==='verified' &&
@@ -207,7 +208,7 @@ export async function schedulePoll(db,day,now,ttl,device=null) {
         if(retryStop || (due && !(fresh && after && !running)) ||
            (running && after && (config || rechecked) && (!slot || (!same && !rechecked) || !safe || veto))){
             const reason=retryStop && last.pause_reason ? last.pause_reason :
-                !fresh?'stale':!slot?'outside':!known || spent<initial?'unconfirmed':
+                !fresh?'stale':!slot?'outside':!known || spent<initial || shared===0?'unconfirmed':
                 spent>=m.budget?'platform':spent>=config.fen?'daily':spent>=initial+slot.fen?'slot':
                 veto && last.actor!=='scheduler'?'manual':'boundary';
             const used=reason==='slot'?spent-initial:spent;
@@ -219,13 +220,17 @@ export async function schedulePoll(db,day,now,ttl,device=null) {
             // The first post-start collection may itself be the one that failed.
             const confirmedStart=!after && last?.target===active && last.state==='verified';
             actions.unshift({channel,target:paused,attempt:retryStop?last.attempt+1:1,
-                reason,arm:reason==='stale' && expired && owned && same && !check &&
+                reason,arm:!extra.includes(channel) && reason==='stale' && expired && owned && same && !check &&
                     (m?.status===active || (m?.status===paused && confirmedStart)) &&
                     Number.isSafeInteger(spent) && spent>=initial && spent<Math.min(config.fen,m.budget,initial+slot.fen),
                 used:retryStop?last.used_fen:used,cap:retryStop?last.limit_fen:cap,
                 slotEnd:retryStop?last.slot_end:slot?.end,
                 end:retryStop && storageBeforeClick?nextStart:undefined});
-        } else if(!device?.pending && slot && (!same || retryStart || revised || recovery) && safe && after && m.status===paused &&
+        } else if(!device?.pending && slot &&
+            (!plan.group || channel==='fast' || (multi && device?.page==='ready' &&
+              collector?.request_id===snapshot.verification_id && !!snapshot.verification_id &&
+              compatible(channel,flows,day,now))) &&
+            (!extra.includes(channel) || (multi && plan.group && device[channel]===false)) && (!same || retryStart || revised || recovery) && safe && after && m.status===paused &&
             collector?.state==='verified' && now-collector.last_poll_ms<90000 && snapshot.captured_at<=now &&
             (!last || last.requested_ms<start || adjacent || retryStart || revised || recovery) && now+20000<end){
             actions.push({channel,target:active,start,attempt:retryStart?last.attempt+1:1,
@@ -324,6 +329,6 @@ export async function schedulePoll(db,day,now,ttl,device=null) {
     }
     const [result]=await db.batch(statements);
     if(!result.meta.changes)return null;
-    return {id,day,channel,target,scheduled:true,requestedAt:now,...(target===paused?{pauseAttempt:attempt}:{}),
+    return {id,day,channel,target,scheduled:true,...(plan?.group?{grouped:true}:{}),requestedAt:now,...(target===paused?{pauseAttempt:attempt}:{}),
         expiresAt:Math.min(now+ttl,end??Infinity),budget:limit??null,platformBudget:platform??null};
 }

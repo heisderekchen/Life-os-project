@@ -213,3 +213,39 @@ test('saving a managed budget shows the pending merchant check for both plans', 
   expect(plan.rows.fast.fen).toBe(6000)
   expect(plan.automatic).toBe(true)
 })
+
+test('hourly boundaries and orders per 100 yuan track each edited window', async ({ page }) => {
+  await mockPromotion(page)
+  const day = '2026-12-30'
+  await page.clock.setFixedTime(new Date(day + 'T13:30:00+08:00'))
+  const row = { fen: 5000, windows: [{ start: '13:00', end: '14:00', fen: 3000 }] }
+  const sample = (orders: number) => ({
+    clicks: Array(24).fill(4), spent: Array(24).fill(2000), dealOrders: Array(24).fill(orders),
+  })
+  const plan = { day, version: 'one', mode: 'manual',
+    rows: { fast: row, standard: { ...row, bids: {} } },
+    hourly: { asOf: day, daily: [], samples: [], profiles: [],
+      ads: [{ day: '2026-12-29', fast: sample(1), standard: sample(2) },
+            { day: '2026-12-18', fast: { clicks: Array(24).fill(1), spent: Array(24).fill(1) }, standard: sample(0) }] },
+  }
+  await page.route('**/api/promotion**', route => route.fulfill({ json:
+    new URL(route.request().url()).search ? plan : { day, plan, flows: [] } }))
+  await page.goto('/workbench/promotion/')
+  await page.locator('.plan-open').click()
+  const fast = page.locator('fieldset[data-channel=fast] [data-pick]')
+  const standard = page.locator('fieldset[data-channel=standard] [data-pick]')
+  await expect(page.locator('.plan-scale span')).toHaveCount(25)
+  await expect(fast).toHaveAccessibleName(/百元单量 5\.00 /)
+  await expect(standard).toHaveAccessibleName(/百元单量 10\.00 /)
+  await fast.click()
+  await expect(page.locator('.plan-scale .boundary')).toHaveText(['13', '14'])
+  const labels = page.locator('.plan-scale .boundary i')
+  await expect(labels.first()).toHaveCSS('color', 'rgb(22, 83, 138)')
+  expect(await labels.evaluateAll(([a, b]) => a.getBoundingClientRect().right <= b.getBoundingClientRect().left)).toBe(true)
+  await page.locator('[data-side="a"][data-shift="5"]').click()
+  await expect(fast).toHaveAccessibleName(/13:05.*百元单量 ≈5\.00 /)
+  await page.getByLabel('参考范围').selectOption('30')
+  await expect(fast).toHaveAccessibleName(/百元单量 —/)
+  await expect(standard).toHaveAccessibleName(/百元单量 5\.00 /)
+  expect(await page.locator('.plan-body').evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0)
+})

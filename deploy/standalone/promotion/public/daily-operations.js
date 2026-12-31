@@ -177,19 +177,24 @@ function adReference(rows, dates, method, channel) {
   function stats({a,b}) {
     if(!samples.length || !(0<=a && a<b && b<=1440))return null;
     const start=Math.floor(a/60), end=Math.ceil(b/60);
-    let clicks=0, spent=0;
+    let clicks=0, spent=0, orders=0;
+    let complete=true;
     for(const {data,weight} of samples){
       for(const key of channel?[channel]:['fast','standard']){
+        const counts=data[key].dealOrders;
+        if(!counts)complete=false;
         for(let i=start;i<end;i++){
           const minutes=Math.min(b,(i+1)*60)-Math.max(a,i*60);
           clicks+=data[key].clicks[i]*weight*minutes;
           spent+=data[key].spent[i]*weight*minutes;
+          if(counts)orders+=counts[i]*weight*minutes;
         }
       }
     }
     return {
       clicks:clicks/(60*divisor),spent:spent/(60*divisor),
       cpc:clicks?Math.round(spent/clicks):null,
+      ...(complete && spent>0 ? {ordersPer100:orders*10000/spent} : {}),
       estimated:a%60!==0 || b%60!==0
     };
   }
@@ -242,9 +247,13 @@ function promotionDay(data, now, readback) {
             device.pending?'warn':available?'ok':'wait');
     }
     const result={verified:'已核实',failed:'失败',expired:'已过期',unknown:'结果待确认',queued:'排队中',running:'执行中'};
-    const lanes=['fast','standard'].map(id=>{
-        const name=id==='fast'?'极速推':'标准版';
-        const config=saved?data.plan.rows[id]:null;
+    const live=saved&&data.plan.multi?.live;
+    const lanes=['fast',...(live?live.group.ids:['standard'])].map(id=>{
+        const name=id==='fast'?'极速推':id==='standard'?(live?'原按摩':'标准版'):campaignLabel(id).replace('AI·','').replace('·专项','');
+        const grouped=live&&id!=='fast';
+        const held=grouped&&(live.group.paused||live.group.held.includes(id));
+        const windows=grouped?live.rows.standard.windows.filter(w=>w.id===id):[];
+        const config=grouped?{windows,fen:windows.reduce((n,w)=>n+w.fen,0)}:saved?data.plan.rows[id]:null;
         const slots=(config?.windows||[]).map(w=>{
             const a=toMin(w.start), b=toMin(w.end);
             return {...w,a,b,phase:b<=minute?'past':a<=minute?'current':'future'};
@@ -253,7 +262,8 @@ function promotionDay(data, now, readback) {
         const elapsed=slots.reduce((n,w)=>n+Math.max(0,Math.min(w.b,minute)-w.a),0);
         const current=slots.find(w=>w.phase==='current');
         const next=slots.find(w=>w.phase==='future');
-        const flow=data.flows.find(f=>f.id===id);
+        const reading=data.plan?.multi?.metrics?.[id];
+        const flow=data.flows.find(f=>f.id===id)??(reading&&{last:reading.last,metrics:reading});
         const m=flow?.metrics;
         const checked=Date.parse(data.day+'T'+flow?.last+'+08:00');
         const recent=t=>Number.isFinite(t) && t<=now+30000 && now-t<300000;
@@ -267,6 +277,12 @@ function promotionDay(data, now, readback) {
             run.startMs===Date.parse(data.day+'T'+current.start+':00+08:00') && m.spent>=run.initialFen
             ? m.spent-run.initialFen : null;
         const capped=used!=null && used>=current.fen;
+        if(held||grouped&&!slots.length){
+            const alert=held?'暂停排期':'无投放时段';
+            const issue=!fresh?'状态待核验':m.status==='推广中'?'仍在推广中':'';
+            add(name,alert+(issue?' · '+issue:''),issue?'warn':'ok');
+            return {id,name,slots:[],total:0,elapsed:0,issues:issue?[issue]:[],alert};
+        }
         if(saved && !config?.fen) issues.push('未设可用日预算');
         if(managed){
             if(!slots.length) issues.push('未设时段');
@@ -310,7 +326,7 @@ function promotionDay(data, now, readback) {
     const jobs=control?.jobs || (job?[job]:[]);
     for(const job of jobs){
         if(job.target==='已暂停' && holds[job.channel] && !job.reason)continue;
-        const name=job.channel==='fast'?'极速推':'标准版';
+        const name=job.channel==='fast'?'极速推':job.channel==='standard'?'标准版':campaignLabel(job.channel);
         const verb=job.target==='推广中'?'启动':'暂停';
         const at=job.completedAt??job.requestedAt;
         const time=Number.isFinite(at)?new Date(at+28800000).toISOString().slice(11,19)+' ':'';
@@ -357,14 +373,15 @@ function mountProgress(slot,button,edit) {
         const pct=n=>(n/14.4).toFixed(4)+'%';
         const desc=w=>w.start+'–'+w.end+' · '+(w.fen==null?'预算未填':yuan(w.fen).replace(/\.00$/,''));
         const focused=plot.contains(document.activeElement)?document.activeElement.dataset.key:null;
-        const line=view.lanes.map(lane=>{
+        plot.classList.toggle('group-schedule',!!board.plan?.multi?.live);
+        const line=view.lanes.map((lane,index)=>{
             const {id,name,slots,current,next,total,elapsed}=lane;
             const key=w=>id+'-'+w.start;
             const count=slots.filter(w=>w.phase==='past').length;
             const selected=slots.find(w=>key(w)===pinned);
             const info=current||next;
             const label=info?(current?'当前 ':'下一段 ')+desc(info):
-                slots.length?'今日时段已结束':'未设置时段';
+                slots.length?'今日时段已结束':lane.alert||'未设置时段';
             const options=slots.map(w=>`<option value="${key(w)}" ${w===selected?'selected':''}>${w.phase==='past'?'已过':w.phase==='current'?'当前':'计划'} ${desc(w)}</option>`).join('');
             const picker=slots.length?`<select data-key="pick-${id}" aria-label="${name}查看时段" title="查看${name}时段预算"><option value="">${label}</option>${options}</select>`:label;
             const alert=current && lane.alert;
@@ -377,9 +394,9 @@ function mountProgress(slot,button,edit) {
                 return `<button type="button" class="pd-slot ${w.phase}${w===current && lane.alert?' pd-alert':''}" data-key="${key(w)}" title="${text}"
                   aria-label="${text}" aria-pressed="${selected===w}" style="left:${pct(w.a)};width:${pct(w.b-w.a)};--fill:${Math.max(0,Math.min(100,100*(view.minute-w.a)/(w.b-w.a)))}%"></button>`;
             }).join('');
-            return `<div class="pd-lane ${id}"><div class="pd-name"><strong>${name}</strong><span>${count}/${slots.length} 段已过</span></div>
+            return `<div class="pd-lane ${id==='fast'?'fast':'standard'}" style="--lane:${index+1}"><div class="pd-name"><strong>${name}</strong><span>${count}/${slots.length} 段已过</span></div>
                 <div class="pd-track" role="group" aria-label="${name}计划时段">${bars}</div>
-                <div class="pd-note">${picker}${context}${spending}<small>${total?'已过 '+elapsed+'/'+total+' 分钟':''} ${allocation}</small></div></div>`;
+                <div class="pd-note" data-caption="${name}">${picker}${context}${spending}<small>${total?'已过 '+elapsed+'/'+total+' 分钟':''} ${allocation}</small></div></div>`;
         }).join('');
         const html=view.saved?`<div class="pd-axis"><div>${marks}</div></div>${line}
             <div class="pd-cursor" style="--pos:${pct(view.minute)}"><span>${view.clock}</span></div>`:'';
@@ -404,7 +421,7 @@ function mountProgress(slot,button,edit) {
         draw();
     };
     plot.onclick=e=>{
-        if(e.target.dataset.edit) return edit(e.target.dataset.edit);
+        if(e.target.dataset.edit) return edit(e.target.dataset.edit==='fast'?'fast':'standard');
         const key=e.target.closest('.pd-slot')?.dataset.key;
         if(!key) return;
         pinned=pinned!==key?key:'';
@@ -443,7 +460,7 @@ function mountDraft(slot, refreshBoard) {
   const lanes={shop:'门店客流',fast:'极速推',standard:'标准版'};
   const metricLabel={shop:'下单',fast:'消耗',standard:'均价'};
   const price=fen=>fen==null?'—':money(Math.round(fen));
-  const scale=Array.from({length:9},(_,i)=>`<span>${String(3*i).padStart(2,'0')}</span>`).join('');
+  const scale=Array.from({length:25},(_,hour)=>`<span><i>${String(hour).padStart(2,'0')}</i></span>`).join('');
   editor.innerHTML=`<form>
     <div class="plan-heading"><h2 id="planTitle" tabindex="-1" autofocus>投放配置</h2>
       <div class="date-control">投放日期<label class="plan-day"><span></span><input aria-label="投放日期" type="date" required></label></div></div>
@@ -480,10 +497,10 @@ function mountDraft(slot, refreshBoard) {
       <div class="axis-focus" aria-hidden="true"></div>
     </div>
     <section class="budget-editor">
-    <h3>投放时段与预算</h3>
+    <h3>投放时段与预算<small>每 100 元推广费对应的团购单数，含未核销订单</small></h3>
     ${Object.entries(channels).map(([key,title])=>`<fieldset data-channel="${key}" aria-label="${title}">
       <div class="plan-channel"><b>${title}</b><button type="button" class="plan-add" aria-label="${title}添加时段">＋ 时段</button><label><span>日预算 ¥</span><input aria-label="${title}预算" inputmode="decimal" placeholder="待定" maxlength="9"></label></div>
-      <div class="slot-header"><span>投放时段</span><span>历史点击</span><span>历史${metricLabel[key]}</span><span>时段预算 ¥</span></div>
+      <div class="slot-header"><span>投放时段</span><span>百元单量</span><span>历史点击</span><span>历史${metricLabel[key]}</span><span>时段预算 ¥</span></div>
       <div class="plan-slots"></div><div class="allocation"><span></span><button class="distribute" type="button" hidden></button></div>
       ${key==='standard'?`<div class="plan-bids">${['美团','点评'].map((n,i)=>`<label><span>${n}出价 ¥</span><input data-bid="${i?'dianping':'meituan'}" aria-label="${n}出价" inputmode="decimal" placeholder="待定" maxlength="9"></label>`).join('')}</div>`:''}
     </fieldset>`).join('')}
@@ -511,6 +528,11 @@ function mountDraft(slot, refreshBoard) {
   const [manual,automatic]=form.querySelectorAll('.plan-auto input');
   let canSchedule=false;
   function actionLabel(){
+    if(group){
+      submit.textContent='预演启停';
+      form.querySelector('.mode-hint').textContent=automatic.checked?'核验后按排期逐条启停':'仅保存草稿，不改变当前投放';
+      return
+    }
     submit.textContent=automatic.checked?'保存并托管':'保存配置';
     form.querySelector('.mode-hint').textContent=automatic.checked?'保存后重新核验，按时段和预算自动启动或暂停':
       canSchedule?'自行启停，超预算不会自动暂停':'自行启停，托管暂未开通';
@@ -530,6 +552,350 @@ function mountDraft(slot, refreshBoard) {
       ...(body ? {method:'POST',body:JSON.stringify(body)} : {})
     });
   }
+  const std=fields[1], fast=fields[0];
+  const pickMode=document.createElement('button');
+  pickMode.type='button';pickMode.className='multi-entry';pickMode.textContent='多计划';
+  std.querySelector('.plan-add').after(pickMode);
+  const originalHeader=std.querySelector('.slot-header').innerHTML;
+  const refer=document.createElement('p');
+  refer.className='refer';std.append(refer);
+  let multi;
+  const popup=document.createElement('dialog');popup.className='plan-sheet';slot.append(popup);
+  const roster=[
+    ["AI·按摩·早","massage_morning",null,9,12,10],
+    ["AI·按摩·中","massage_midday",null,12,16,20],
+    ["AI·按摩·晚","massage_evening",null,16,20,10],
+    ["AI·筋膜刀·专项","fascia",null,9,20,10],
+    ["AI·精油SPA·专项","spa",null,9,20,10],
+    ["按摩","standard",null,9,20,10]
+  ];
+  const bidsFor=id=>multi?.catalog?.[id]?.bids??[];
+
+  let linked,undoSpans=null;
+  const bounds=(pid,day=current)=>linked.limits(roster[pid][1],day);
+  const cash=n=>Number(n).toFixed(2);
+  const at=(pid,a,b,fen)=>({pid,start:clock(a),end:clock(b),fen});
+  const seed=(pid,day=current)=>{let [a,b]=bounds(pid,day);return at(pid,a,b,roster[pid][5]*100)};
+  let group=null;
+  const bar=document.createElement('div');
+  bar.className='batch';
+  std.querySelector('.plan-channel').after(bar);
+  const cap=std.querySelector('.plan-channel input');
+  function defaultGroup(day){
+    const [a,b]=bounds(5,day);
+    return {on:true,ids:[],held:[],paused:false,spans:[{a,b}],split:'weight'};
+  }
+  function project(g,day,fen){
+    return linked.allocate({...g,ids:g.ids.map(alias)},day,fen).map(w=>at(pidFor(w.id),w.a,w.b,w.fen));
+  }
+  function groupTools(){
+    const add=std.querySelector('.plan-add');
+    const header=std.querySelector('.slot-header');
+    header.innerHTML=group?'<span>计划 / 时段</span><span>百元单量</span><span>点评 / 美团 ¥</span><span>预算 ¥</span>':originalHeader;
+    std.classList.toggle('multi-plan',!!group);
+    std.classList.toggle('unified',!!group?.on);
+    bar.hidden=refer.hidden=!group;
+    std.querySelector('.plan-channel b').textContent=group?'标准版':'推广通标准版';
+    std.querySelector('.plan-bids').hidden=!!group;
+    add.textContent=group?'选计划':'＋ 时段';
+    add.setAttribute('aria-label',group?'选择标准版计划':'推广通标准版添加时段');
+    pickMode.hidden=!multi||!!multi.live;
+    pickMode.textContent=group?'单计划':'多计划';
+    manual.nextElementSibling.textContent=group?'草稿':'人工';
+    if(!group){bar.replaceChildren();return}
+    const g=group;
+    const lock='<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="4" y="10" width="16" height="12" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0'+(g.on?'v3':'')+'M12 15v2"/></svg>';
+    bar.innerHTML=`<div class="batch-head">
+      <button class="link-lock" type="button" data-lock aria-pressed="${g.on}" aria-label="时段联动" title="${g.on?'解锁后逐条调整':'上锁后统一调整'}">${lock}${g.on?'已锁定':'已解锁'}<span>${g.on?'解锁':'上锁'}</span></button>
+      <span class="chosen">已选 ${g.ids.length} 条计划</span>
+      <button type="button" class="batch-stop" data-pause>${g.paused?'恢复排期':'统一暂停'}</button>
+    </div>${g.on?sharedEditor(g):''}<p class="batch-hint" role="status"></p>`;
+    refer.textContent='「参」为原按摩同时段参考。点计划名查看关键词、历史和创意。';
+    hints();
+  }
+
+  function sharedEditor(g){
+    const [lo,hi]=bounds(5);
+    const selectTime=(value,side,i)=>{
+      const starts=side==='a';
+      const options=[];
+      for(let n=lo+(starts?0:5);n<=hi-(starts?5:0);n+=5)
+        options.push('<option value="'+n+'" '+(n===value?'selected':'')+'>'+clock(n)+'</option>');
+      return '<select aria-label="联动第'+(i+1)+'段'+(starts?'开始':'结束')+'" data-edge="'+side+'">'+options.join('')+'</select>';
+    };
+    const rows=g.spans.map((span,i)=>{
+      const {a,b}=span;
+      const names=g.ids.filter(pid=>{const [l,r]=bounds(pid);return a<r&&b>l}).map(pid=>roster[pid][0]);
+      const counts=[2,3,4,5,6,8,10,12].filter(n=>n*5<=b-a);
+      return `<div class="link-row" data-span="${i}">
+        <span class="link-num">${String(i+1).padStart(2,'0')}</span>
+        ${selectTime(a,'a',i)}<span>–</span>${selectTime(b,'b',i)}
+        <span class="link-count" title="${names.join('、')}">${names.length} 条</span>
+        <select aria-label="拆分联动第${i+1}段" data-divide ${counts.length?'':'disabled'}><option value="">拆分</option>
+        ${counts.map(n=>'<option value="'+n+'">'+n+' 段</option>').join('')}</select>
+        <button type="button" data-remove aria-label="删除联动第${i+1}段" ${g.spans.length===1?'disabled':''}>×</button>
+      </div>`;
+    }).join('');
+    return `<div class="linked-times">
+      <div class="link-title"><b>联动时段 · ${g.spans.length} 段</b>
+        ${undoSpans?'<button type="button" data-undo>撤销</button>':''}
+        ${g.spans.length===1&&g.spans[0].b-g.spans[0].a>=25?'<button type="button" data-five>均分 5 段</button>':''}
+        <button type="button" data-insert>＋ 时段</button>
+      </div>${rows}
+    </div>
+    <div class="link-results"><b>联动结果</b><span data-result></span>
+      <select aria-label="预算分配" data-budget><option value="weight">按比例分配</option><option value="equal" ${g.split==='equal'?'selected':''}>平均分配</option></select>
+    </div>`;
+  }
+
+  function hints(){
+    if(!group||!bar.querySelector('.batch-hint'))return;
+    const g=group;
+    let note='点计划名单独改时段，其他计划保持不变。';
+    if(g.on){
+      const windows=project(g,current,0);
+      const applied=new Set(windows.map(w=>w.pid));
+      const skipped=g.ids.filter(i=>!applied.has(i)).map(i=>roster[i][0]);
+      bar.querySelector('[data-result]').textContent=applied.size+' 条计划 · '+windows.length+' 个时段';
+      const ratio=[...applied].map(i=>i===1?2:1).join('∶');
+      note=!g.ids.length?'点「选计划」选择一起调整的标准版计划。':
+        (skipped.length?skipped.join('、')+' 无匹配时段。':'各计划仅在可投时间内联动。')+
+        (applied.size?(g.split==='equal'?'计划均分预算':'计划占比 '+ratio)+'，段内按时长分配。':'');
+    }
+    bar.querySelector('.batch-hint').textContent=(g.paused?'标准版已设为暂停。':'')+note;
+  }
+
+  function syncGroup(){
+    if(!group?.on)return;
+    let fen=0;
+    try{fen=amount(cap)||0}catch{}
+    setRanges(std,project(group,current,fen));
+    hints();
+  }
+
+  function commitSpans(next,undo=false){
+    try{
+      const spans=linked.sharedRanges({spans:next},current);
+      undoSpans=undo?null:group.spans;
+      group.spans=spans;
+      groupTools();syncGroup();changed();
+    }catch(e){
+      groupTools();render(std);
+      error.textContent=e.message;
+    }
+  }
+
+  function individual(){
+    if(!group.on)return;
+    group.on=false;
+    group.ids=[...new Set(ranges.get(std).map(w=>w.pid))];
+    undoSpans=null;
+    groupTools();render(std);changed();
+  }
+  function backToGroup(){
+    if(group.on)return;
+    const data=ranges.get(std);
+    const ids=[...new Set(data.map(w=>w.pid))].sort((a,b)=>a-b);
+    const choices=[group.spans,...ids.map(pid=>data.filter(w=>w.pid===pid).map(({a,b})=>({a,b})).sort((x,y)=>x.a-y.a))];
+    const apply=spans=>{
+      try{spans=linked.sharedRanges({spans},current)}
+      catch(e){
+        const message=popup.open&&popup.querySelector('.link-impact');
+        (message||error).textContent=e.message;
+        return
+      }
+      group={...group,ids,on:true,spans};
+      undoSpans=null;popup.close();groupTools();syncGroup();changed();
+    };
+    if(!ids.length){apply(group.spans);return}
+    pop('重新锁定时段','<label class="sheet-line">联动依据<select aria-label="联动依据"><option>上次联动时段</option>'+
+      ids.map(i=>'<option>'+roster[i][0]+'</option>').join('')+'</select></label>'+
+      '<p class="link-preview"></p><p class="link-impact"></p><p>将替换逐条调整的时段，按标准版日预算重新分配。单独暂停的计划仍保留暂停。</p>',
+      '锁定并同步',()=>apply(choices[select.selectedIndex]));
+    const select=popup.querySelector('select');
+    select.onchange=()=>{
+      const spans=choices[select.selectedIndex];
+      const preview=project({...group,ids,spans},current,0);
+      popup.querySelector('.link-preview').textContent=spans.map(format).join('、');
+      popup.querySelector('.link-impact').textContent=ids.map(i=>roster[i][0]+' '+preview.filter(w=>w.pid===i).length+' 段').join('，');
+    };
+    select.onchange();
+  }
+
+  bar.onclick=e=>{
+    e.stopPropagation();
+    const button=e.target.closest('button');
+    if(!button||drag||busy)return;
+    const g=group,spans=g.spans;
+    if(button.matches('[data-lock]')){g.on?individual():backToGroup();return}
+    if(button.matches('[data-pause]')){g.paused=!g.paused;groupTools();changed();return}
+    if(!g.on)return;
+    try{
+      if(button.matches('[data-remove]'))commitSpans(spans.filter((_,i)=>i!==+button.closest('[data-span]').dataset.span));
+      if(button.matches('[data-five]'))commitSpans(linked.divide(spans[0],5));
+      if(button.matches('[data-insert]'))commitSpans(linked.insertRange(spans,current));
+      if(button.matches('[data-undo]'))commitSpans(undoSpans,true);
+    }catch(e){error.textContent=e.message}
+  };
+  bar.onchange=e=>{
+    const input=e.target;
+    if(!group.on||drag||busy)return;
+    if(input.matches('[data-budget]')){group.split=input.value;syncGroup();changed();return}
+    const row=input.closest('[data-span]');
+    if(!row)return;
+    const i=+row.dataset.span,spans=group.spans.slice();
+    if(input.matches('[data-divide]')){
+      if(!input.value)return;
+      spans.splice(i,1,...linked.divide(spans[i],Number(input.value)));
+    }else spans[i]={...spans[i],[input.dataset.edge]:Number(input.value)};
+    commitSpans(spans);
+  };
+  function showPlan(w){
+    const i=w.pid;
+    pop('计划详情',info(i,w)+'<div class="sheet-line"><b>'+format(w)+'</b><strong>¥'+w.amount+'</strong></div><p>解锁后可独立调整，保留当前排期和金额。</p>','应用',()=>{applyHold(i);popup.close();render(std,w)});
+    const adjust=document.createElement('button');adjust.type='button';adjust.textContent='解锁并调整';
+    adjust.onclick=()=>{applyHold(i);popup.close();individual();times(w)};
+    popup.querySelector('.plan-actions').prepend(adjust)
+  }
+  function pop(title,body,action,done){
+    popup.innerHTML='<h3 id="subhead">'+title+'</h3>'+body+'<div class="plan-actions"><button type="button">返回</button>'+(action?'<button type="button">'+action+'</button>':'')+'</div>';
+    popup.setAttribute('aria-labelledby','subhead');
+    const btns=popup.querySelectorAll('.plan-actions button');btns[0].onclick=()=>popup.close();
+    if(done)btns[1].onclick=done;
+    if(!popup.open)popup.showModal();popup.scrollTop=0;
+  }
+  function info(pid,w){
+    const p=roster[pid], [a,b]=bounds(pid);
+    const s=w&&slotMetrics(std,w);
+    const m=multi?.metrics?.[p[1]], entry=multi?.catalog?.[p[1]], bids=bidsFor(p[1]);
+    return '<div class="sheet-line"><b>'+p[0]+'</b><span>'+clock(a)+'–'+clock(b)+'</span></div>'+
+      '<p>'+(m?'今日 '+escapeBusinessMetric(m.last)+' · '+escapeBusinessMetric(m.status)+' · 点击 '+(m.clicks??'—')+' · 花费 '+price(m.spent)+' · 日限额 '+price(m.budget)+' · 团购单量 '+(m.dealOrders??'—'):'今日尚未核实')+'</p>'+
+      '<label class="sheet-line">单独暂停此计划<input type="checkbox" class="hold-plan" value="'+pid+'" '+(group.held.includes(pid)?'checked':'')+'></label>'+
+      (bids.length?'<div class="sheet-line"><span>关键词</span><span>点评 / 美团</span></div>':'')+
+      bids.map(([word,dp,mt])=>'<div class="sheet-line"><b>'+escapeBusinessMetric(word)+'</b><strong>¥'+cash(dp/100)+' / ¥'+cash(mt/100)+'</strong></div>').join('')+
+      (entry?'<p>建档配置 · '+(entry.premium?'商品加价 ¥'+cash(entry.premium/100)+'。':'无商品加价。')+'关键词出价仅供核对。</p>'+
+        '<p>创意记录 · 方图 '+entry.squares+' 张，横竖白图各 1 张。</p>':'<p>暂无出价和创意记录</p>')+
+      (s?'<div class="sheet-line"><b>'+(s.reference?'原按摩参考':'本计划')+' · '+format(w)+'</b><strong>'+s.ratio+' 单 / 百元</strong></div><p>历史点击 '+s.clicks+'　历史均价 '+s.amount+'。</p>':'')
+  }
+  function applyHold(pid){
+    const held=new Set(group.held);
+    if(popup.querySelector('.hold-plan').checked)held.add(pid);else held.delete(pid);
+    group.held=[...held];changed();
+  }
+  function addPlans(){
+    const selected=new Set(group.on?group.ids:ranges.get(std).map(w=>w.pid));
+    pop('选择标准版计划','<p>原「按摩」与分时计划互斥。'+(group.on?'更改选择后，日预算会在参与投放的计划间重新分配。':'新增计划的预算可单独调整。')+'</p><div class="sets"><button type="button" data-set="012">按摩三段</button><button type="button" data-set="01234">全部 AI 计划</button><button type="button" data-set="">清空</button></div>'+
+    roster.map(([name,id],i)=>'<label class="sheet-line"><span><input type="checkbox" value="'+i+'" '+(selected.has(i)?'checked':'')+'> '+name+'</span><small>'+bounds(i).map(clock).join('–')+'</small></label>').join('')+
+    '<p class="conflict" role="alert"></p>','应用到排期',()=>{
+      const ids=[...popup.querySelectorAll('input:checked')].map(el=>Number(el.value));
+      if(ids.includes(5)&&ids.some(i=>i<3)){popup.querySelector('.conflict').textContent='原按摩与分时计划只能选一组';return}
+      group.ids=ids;popup.close();groupTools();
+      if(group.on){syncGroup();changed();return}
+      let data=ranges.get(std).filter(w=>ids.includes(w.pid));
+      for(const i of ids)if(!selected.has(i)){const v=seed(i);data.push({pid:i,a:minutes(v.start),b:minutes(v.end),amount:cash(v.fen/100)})}
+      ranges.set(std,data.sort((x,y)=>x.pid-y.pid||x.a-y.a));popup.close();render(std);changed()
+    });
+    popup.querySelector('.sets').onclick=e=>{const ids=e.target.dataset.set;if(ids!=null)popup.querySelectorAll('input').forEach(i=>i.checked=ids.includes(i.value))}
+  }
+  function times(w){
+    const [lo,hi]=bounds(w.pid);
+    const opts=(v,start)=>Array.from({length:(hi-lo)/5},(_,i)=>lo+5*(i+(start?0:1))).map(n=>'<option value="'+n+'" '+(n===v?'selected':'')+'>'+clock(n)+'</option>').join('');
+    const data=ranges.get(std);
+    pop('计划与时段',info(w.pid,w)+'<div class="sheet-line"><label>开始 <select aria-label="开始时间">'+opts(w.a,true)+'</select></label><label>结束 <select aria-label="结束时间">'+opts(w.b,false)+'</select></label></div>'+
+    '<div class="sheet-line"><button type="button" class="add-window">＋ 同计划时段</button><span>每 5 分钟一档</span></div><p class="conflict" role="alert"></p>','应用时段',()=>saveTime(false));
+    popup.querySelector('.add-window').onclick=()=>saveTime(true);
+    function saveTime(extra){
+      const [a,b]=[...popup.querySelectorAll('select')].map(e=>Number(e.value));
+      const msg=popup.querySelector('.conflict');
+      if(!allowed(data,w,a,b)){msg.textContent='请检查起止时间或同计划重叠时段';return}
+      let focus=w;
+      if(extra){
+        const used=data.filter(v=>v.pid===w.pid&&v!==w).concat({a,b}).sort((x,y)=>x.a-y.a);
+        let from=lo;
+        for(const x of used){if(from<x.a)break;from=x.b}
+        if(from>=hi){msg.textContent='经营宝时段已排满，请先缩短时段再添加';return}
+        focus={pid:w.pid,a:from,b:Math.min(hi,from+60,used.find(x=>x.a>from)?.a??hi),amount:''};data.push(focus)
+      }
+      applyHold(w.pid);Object.assign(w,{a,b});data.sort((x,y)=>x.pid-y.pid||x.a-y.a);popup.close();render(std,focus);changed();
+      if(extra)std.querySelectorAll('[data-slot-budget]')[data.indexOf(focus)].focus()
+    }
+  }
+  const pidFor=id=>roster.findIndex(p=>p[1]===id);
+  const alias=i=>roster[i][1];
+  function decodeGroup(view){
+    const g=view.group;
+    view.rows.standard.windows=view.rows.standard.windows.map(({id,...w})=>({...w,pid:pidFor(id)}));
+    return {...g,spans:linked.sharedRanges(g,current),ids:g.ids.map(pidFor),held:g.held.map(pidFor)}
+  }
+  const overviewList=document.createElement('details');
+  overviewList.className='campaign-list';
+  slot.append(overviewList);
+  function drawCampaigns(data){
+    const m=data.multi;
+    overviewList.hidden=!m;
+    if(!m)return;
+    const entries=roster.map(([name,id])=>{
+      const v=m.metrics?.[id];
+      const slot=m.live?.group.ids.includes(id);
+      const note=slot?(m.live.group.held.includes(id)||m.live.group.paused?'暂停排期':
+        !m.live.rows.standard.windows.some(w=>w.id===id)?'无时段':m.allowed?'已排期':'未授权'):
+        id==='standard'&&data.automatic&&data.rows.standard.windows.length?'已排期':'未纳入';
+      const state=v?((Date.now()-Date.parse(data.day+'T'+v.last+'+08:00')>300000?'上次 ':'')+v.status)+' · '+v.last+'　'+(v.clicks??'—')+' 点击　'+price(v.spent):'今日未核实';
+      return '<div class="sheet-line"><b>'+name+'</b><span>'+escapeBusinessMetric(state)+'</span><span>'+note+'</span></div>'
+    });
+    const verified=roster.filter(p=>m.metrics?.[p[1]]).length;
+    overviewList.innerHTML='<summary>标准版计划 · 今日已采集 '+verified+' / '+roster.length+(m.staged?' · 有草稿':'')+
+      (m.live?' · 托管预算 '+price(m.live.rows.standard.fen):'')+'</summary>'+entries.join('');
+  }
+  function reviewGroup(rows){
+    const slots=rows.standard.windows;
+    if(!slots.length)throw Object.assign(Error('请先选择统一时段内可投的计划'),{input:cap});
+    if(slots.some(w=>!w.fen))throw Object.assign(Error('请提高日预算或减少时段，每段至少分配 ¥0.01'),{input:cap});
+    if(automatic.checked&&rows.fast.windows.some(w=>!w.fen))
+      throw Object.assign(Error('请填写极速推时段预算'),{input:fast.querySelector('.plan-channel input')});
+    const auto=automatic.checked;
+    const ids=group.ids.map(alias);
+    const held=group.held.map(alias).filter(id=>ids.includes(id));
+    const body={day:current,version:revision,stageVersion:multi.stageVersion,automatic:auto,
+      group:{...group,ids,held},rows:{...rows,standard:{...rows.standard,windows:slots.map(({pid,...w})=>({id:alias(pid),...w}))}}};
+    const all=[...rows.fast.windows,...slots];
+    const options=[...new Set([0,540,720,810,960,1200,...all.flatMap(w=>[minutes(w.start),minutes(w.end)])])].sort((a,b)=>a-b);
+    pop(current+' · 启停预演','<div class="sheet-line"><b>日预算 '+total(rows)+'</b><span>已分配 '+money(all.reduce((s,w)=>s+(w.fen||0),0))+'</span></div>'+
+      '<label class="sheet-line">查看时间<select aria-label="查看时间">'+options.map(n=>'<option '+(n===810?'selected':'')+'>'+clock(n)+'</option>').join('')+'</select></label>'+
+      '<div class="preview-rows"></div><p>'+(auto?'将替换该日的极速推及标准版排期，按预算、状态和授权重新核验。':'仅保存草稿，不修改生效排期或经营宝状态。')+'</p><p role="alert" class="conflict"></p>',
+      auto?'确认保存并托管':'保存草稿',async()=>{
+        if(busy||!revision||current!==body.day||revision!==body.version)return;
+        busy=true;
+        const buttons=popup.querySelectorAll('button');
+        buttons.forEach(b=>b.disabled=true);
+        let saved;
+        try{
+          saved=await apiRequest('../api/promotion?multi=1',{method:'POST',body:JSON.stringify(body),signal:AbortSignal.timeout(10000)});
+          if(auto)revision=saved.version;else multi.stageVersion=saved.stageVersion;
+          const live=await api(current);
+          if(auto?live.version!==saved.version:live.multi.stageVersion!==saved.stageVersion)throw Error();
+          popup.close();editor.close();
+          refreshBoard(auto?live:{day:null});
+          showToast(current+(auto?' 已保存托管排期':' 多计划草稿已保存，现有排期不变'))
+        }catch(e){
+          if(saved||!e.status||e.status===409){revision=null;submit.disabled=true}
+          popup.querySelector('.conflict').textContent=e.status&&!saved?e.message:'保存结果待核对，请重新打开配置确认';
+        }finally{busy=false;buttons.forEach((b,i)=>b.disabled=!!i&&!revision)}
+      });
+    const slider=popup.querySelector('select');
+    slider.onchange=()=>{
+      const t=slider.value;
+      popup.querySelector('.preview-rows').innerHTML=[null,...group.ids].map(i=>{
+        const list=all.filter(w=>(w.pid??null)===i).sort((x,y)=>x.start.localeCompare(y.start));
+        const active=list.find(w=>w.start<=t&&t<w.end),next=list.find(w=>w.start>t);
+        const stop=i!==null&&(group.paused||group.held.includes(i));
+        const state=stop?'暂停排期':active?'计划投放 · '+price(active.fen):next?'下一段 '+next.start:list.length?'时段结束':'无投放时段';
+        return '<div class="sheet-line"><b>'+(i==null?'极速推':roster[i][0])+'</b><span>'+state+'</span></div>'
+      }).join('')
+    };
+    slider.onchange();
+  }
+  popup.oncancel=e=>{if(busy)e.preventDefault()};
   function total(rows) {
     const values=Object.values(rows).map(r=>r.fen);
     return values.every(Number.isInteger)?money(values.reduce((a,b)=>a+b,0)):'待补全';
@@ -537,6 +903,7 @@ function mountDraft(slot, refreshBoard) {
   function update(data) {
     if (!button.isConnected) return;
     if (editor.open && current < beijingDay()) {
+      if(popup.open&&!busy)popup.close();
       revision=null; submit.disabled=true;
       error.textContent='已跨日，请选择今天或未来日期';
     }
@@ -546,8 +913,9 @@ function mountDraft(slot, refreshBoard) {
       return;
     }
     progress.draw();
+    drawCampaigns(data);
     if(editor.open && revision && !drag && JSON.stringify(rawHistory)!==JSON.stringify(data.hourly)) drawHistory(data.hourly);
-    summary.textContent=({preview:'待设置',manual:'已保存',auto:'来自 Get2Work'}[data.mode]+' · '+total(data.rows));
+    summary.textContent=({preview:'待设置',manual:'已保存',auto:'来自 Get2Work'}[data.mode]+' · '+total(data.multi?.live?.rows??data.rows));
   }
   const minutes=v=>60*Number(v.slice(0,2))+Number(v.slice(3));
   const clock=n=>[Math.floor(n/60),n%60].map(v=>String(v).padStart(2,'0')).join(':');
@@ -561,15 +929,21 @@ function mountDraft(slot, refreshBoard) {
   const tracks=new Map([...axis.querySelectorAll('[data-track]')].map(el=>[el.dataset.track,el]));
   const track=field=>tracks.get(field.dataset.channel);
   const caption=axis.querySelector('.axis-caption');
+  const ticks=axis.querySelectorAll('.plan-scale span');
   const focusBand=axis.querySelector('.axis-focus');
   let pickedField;
   const adStats=new Map();
   function slotMetrics(field,w) {
-    const result=w && adStats.get(field)?.stats(w);
+    const pid=field===std?w?.pid:null;
+    const own=pid!=null&&pid<5?adStats.get(alias(pid))?.stats(w):null;
+    const result=own??(pid===3||pid===4?null:w&&adStats.get(field)?.stats(w));
     const clicks=result?.clicks;
     const metric=planMetric(field.dataset.channel,result);
+    const ratio=result?.estimated?null:result?.ordersPer100;
     const prefix=result?.estimated?'≈':'';
     return {
+      reference:!own&&pid!=null&&pid<3,
+      ratio:ratio==null?'—':prefix+(ratio>0 && ratio<.005?'<0.01':ratio.toFixed(2)),
       clicks:clicks==null?'—':prefix+(clicks>0 && clicks<.05?'<0.1':String(Math.round(clicks*10)/10)),
       amount:metric==null?'—':prefix+price(metric),
       estimated:!!result?.estimated
@@ -610,6 +984,7 @@ function mountDraft(slot, refreshBoard) {
     caption.querySelector('strong').textContent=label;
     caption.querySelector('span').textContent=note;
     focusBand.hidden=!valid || mode==='day';
+    ticks.forEach((tick,hour)=>tick.classList.toggle('boundary',!focusBand.hidden && (hour*60===w.a || hour*60===w.b)));
     if(valid){
       focusBand.style.left=w.a/14.4+'%';
       focusBand.style.width=(w.b-w.a)/14.4+'%';
@@ -635,7 +1010,8 @@ function mountDraft(slot, refreshBoard) {
     } else {
       for(const f of fields){
         f.classList.remove('tracking');
-        const index=mode==='range' && field===f?(ranges.get(f)||[]).indexOf(w):-1;
+        const index=mode==='range'&&field===f?(lockedRail(f)?
+          group.spans.findIndex(s=>s.a<=w.a&&s.b>=w.b):(ranges.get(f)||[]).indexOf(w)):-1;
         track(f).querySelectorAll('.band').forEach((band,i)=>band.classList.toggle('selected',i===index));
       }
     }
@@ -777,6 +1153,7 @@ function mountDraft(slot, refreshBoard) {
     rawHistory=data;
     const h=history=reference(data);
     if(summaryDay.hidden && !table.hidden)showDetails(false);
+    for(const [,id] of roster)adStats.set(id,adReference(adRows(data),h?.dates||[],method.value,id));
     const charts=fields.map(field=>{
       const ads=adReference(adRows(data),h?.dates||[],method.value,field.dataset.channel);
       adStats.set(field,ads);
@@ -837,36 +1214,77 @@ function mountDraft(slot, refreshBoard) {
   };
   function updateRow(field,button,w) {
     const ad=slotMetrics(field,w);
+    if(group&&field===std){
+      const v=ranges.get(std)[+button.dataset.pick],i=v.pid,p=roster[i],t=ad.ratio;
+      const bids=bidsFor(p[1]);
+      const price=bids.length===1?bids[0].slice(1).map(n=>cash(n/100)).join(' / '):bids.length?bids.length+' 个关键词':'查看计划';
+      button.title='查看关键词、创意和时段';
+      button.setAttribute('aria-label',p[0]+' '+format(w)+' '+price);
+      button.innerHTML='<span class="idcell">'+p[0]+'<time>'+(group.held.includes(i)?'暂停排期 · ':'')+format(w)+'</time></span><b><small>百元单量</small>'+(ad.reference&&t!=='—'?'参 ':'')+t+'</b><b><small>点评 / 美团</small>'+price+'</b>';return
+    }
     const [visit,buy,redeem]=rangeStats(w);
     const index=+button.dataset.pick+1;
     const note=ad.estimated?'，广告按分钟估算':'';
     button.setAttribute('aria-label',title(field)+'第'+index+'段 '+format(w)+note+
-      '，访问 '+visit+'，下单 '+buy+'，核销 '+redeem+'，点击 '+ad.clicks+'，'+metricLabel[field.dataset.channel]+' '+ad.amount);
-    button.innerHTML=`<time>${format(w)}</time><b>${ad.clicks}</b><b>${ad.amount}</b>`;
+      '，访问 '+visit+'，下单 '+buy+'，核销 '+redeem+'，百元单量 '+ad.ratio+' 单/百元，点击 '+ad.clicks+'，'+metricLabel[field.dataset.channel]+' '+ad.amount);
+    button.title=ad.ratio==='—'?'缺少团购订单数据或时段花费为零':'按经营宝报表时段统计，订单可能来自更早的点击，未必已核销';
+    button.innerHTML=`<time>${format(w)}</time><b><small>百元单量</small>${ad.ratio}</b>
+      <b><small>历史点击</small>${ad.clicks}</b><b><small>历史${metricLabel[field.dataset.channel]}</small>${ad.amount}</b>`;
   }
 
   const ranges=new Map();
   const title=f=>channels[f.dataset.channel];
   const format=w=>clock(w.a)+'–'+clock(w.b);
   let drag;
+  const expandedPlans=new Set();
+  function foldPlans(slots,data){
+    // Keep all the native row inputs in order, even when a plan is collapsed.
+    const rows=Array.from(slots.children);
+    for(const pid of group.ids){
+      const matches=rows.filter((_,i)=>data[i].pid===pid);
+      if(!matches.length)continue;
+      const button=document.createElement('button');
+      button.type='button';
+      button.className='link-plan';
+      const total=matches.reduce((n,row)=>n+Math.round(Number(row.querySelector('input').value)*100),0);
+      button.innerHTML='<b>'+roster[pid][0]+'</b><span>'+(group.held.includes(pid)?'暂停 · ':'')+matches.length+' 段</span><strong>'+money(total)+'</strong>';
+      const show=expanded=>{
+        button.setAttribute('aria-expanded',String(expanded));
+        for(const row of matches)row.hidden=!expanded;
+      };
+      button.onclick=e=>{
+        e.stopPropagation();
+        if(expandedPlans.has(pid))expandedPlans.delete(pid);else expandedPlans.add(pid);
+        show(expandedPlans.has(pid));
+      };
+      matches[0].before(button);
+      show(expandedPlans.has(pid));
+    }
+  }
+  const lockedRail=field=>field===std&&group?.on;
+  const railData=field=>lockedRail(field)?group.spans:ranges.get(field);
   function render(field,active=null) {
     const data=ranges.get(field);
     if(active && pickedField && field!==pickedField)pickedField.querySelector('.plan-slots .selected')?.classList.remove('selected');
-    track(field).querySelector('.bands').innerHTML=data.map((w,i)=>
-      `<div class="band ${active===w?'selected':''}" data-i="${i}" style="left:${w.a/14.4}%;width:${(w.b-w.a)/14.4}%"><i data-end="a"></i><i data-end="b"></i></div>`).join('');
+    track(field).querySelector('.bands').innerHTML=railData(field).map((w,i)=>
+      `<div data-lane="${w.pid??0}" title="${w.pid!=null?roster[w.pid][0]:format(w)}" class="band ${active===w?'selected':''}" data-i="${i}" style="left:${w.a/14.4}%;width:${(w.b-w.a)/14.4}%"><i data-end="a"></i><i data-end="b"></i></div>`).join('');
     const slots=field.querySelector('.plan-slots');
-    field.querySelector('.slot-header').hidden=!data.length;
+    const folded=lockedRail(field)&&group.spans.length>1;
+    field.querySelector('.slot-header').hidden=!data.length||folded;
+    if(field===std)track(field).classList.toggle('parallel',!!group&&!group.on&&data.some((v,i)=>data.slice(i+1).some(x=>v.a<x.b&&v.b>x.a)));
     slots.innerHTML=data.map((w,i)=>`<span data-row="${i}" class="${active===w?'selected':''}">
       <button type="button" data-pick="${i}"></button>
       <input data-slot-budget="${i}" aria-label="${title(field)}第${i+1}段预算" inputmode="decimal" maxlength="9" placeholder="选填">
       <button type="button" data-del="${i}" aria-label="删除${title(field)}第${i+1}段">×</button></span>`).join('');
-    slots.querySelectorAll('[data-slot-budget]').forEach((input,i)=>input.value=data[i].amount??'');
+    slots.querySelectorAll('[data-slot-budget]').forEach((input,i)=>{input.value=data[i].amount??'';input.readOnly=field===std&&!!group?.on;if(input.readOnly)input.tabIndex=-1});
+    if(group&&field===std&&!group.on){group.ids=[...new Set(data.map(w=>w.pid))];const n=bar.querySelector('.chosen');if(n)n.textContent='已选 '+group.ids.length+' 条计划'}
     slots.querySelectorAll('[data-pick]').forEach((b,i)=>updateRow(field,b,data[i]));
+    if(folded)foldPlans(slots,data);
     if(active || pickedField===field)pickedField=active?field:null;
     restore();
   }
   function setRanges(field,windows) {
-    ranges.set(field,windows.map(w=>({a:minutes(w.start),b:minutes(w.end),amount:w.fen==null?'':(w.fen/100).toFixed(2)})));
+    ranges.set(field,windows.map(w=>({pid:w.pid??null,a:minutes(w.start),b:minutes(w.end),amount:w.fen==null?'':(w.fen/100).toFixed(2)})));
     track(field).classList.remove('adding');
     track(field).querySelector('.tip').textContent='';
     render(field);
@@ -877,7 +1295,8 @@ function mountDraft(slot, refreshBoard) {
     slots.insertAdjacentHTML('beforeend',`<div class="fine">${['a','b'].map((side,i)=>`<span><button type="button" data-side="${side}" data-shift="-5" aria-label="${i?'结束':'开始'}提前五分钟">−</button>${i?'结束':'开始'} ${clock(w[side])}<button type="button" data-side="${side}" data-shift="5" aria-label="${i?'结束':'开始'}推迟五分钟">＋</button></span>`).join('')}</div>`);
   }
   function allowed(data,w,a,b) {
-    return a>=0 && b<=1440 && a<b && !data.some(other=>other!==w && other.a<b && other.b>a);
+    const [lo,hi]=w?.pid!=null?bounds(w.pid):[0,1440];
+    return a>=lo&&b<=hi&&a<b&&!data.some(v=>v!==w && (v.pid??null)===(w?.pid??null) && v.a<b && v.b>a);
   }
   for(const field of fields) {
     const rail=track(field);
@@ -886,11 +1305,13 @@ function mountDraft(slot, refreshBoard) {
     let selected;
     field.onclick=e=>{
       const button=e.target.closest('button');
-      if(!button || drag || field.disabled)return;
+      if(!button || drag || field.disabled || bar.contains(button))return;
       rail.classList.remove('adding');
       tip.textContent='';
       const data=ranges.get(field);
       const {del,pick,side,shift}=button.dataset;
+      if(group&&field===std&&button.matches('.plan-add')){addPlans();return}
+      if(button===pickMode)return;
       if(button.matches('.distribute')){
         const {fen,sum}=budget(field);
         const empty=data.filter(w=>!w.amount?.trim());
@@ -904,7 +1325,7 @@ function mountDraft(slot, refreshBoard) {
         slots.querySelectorAll('input')[data.indexOf(empty[0])].focus({preventScroll:true});
       } else if(del!=null){data.splice(+del,1);render(field);changed()}
       else if(pick!=null){
-        selected=data[+pick];
+        selected=data[+pick];if(group&&field===std){render(std,selected);group.on?showPlan(selected):times(selected);return}
         select(field,selected);
       } else if(side){
         const next={...selected,[side]:selected[side]+Number(shift)};
@@ -928,12 +1349,13 @@ function mountDraft(slot, refreshBoard) {
         rail.scrollIntoView({block:'nearest'});
       }
     };
-    const pos=e=>Math.round(fraction(e,rail)*96)*15;
+    const pos=e=>group&&field===std?Math.round(fraction(e,rail)*288)*5:Math.round(fraction(e,rail)*96)*15;
     rail.onpointerdown=e=>{
       if(field.disabled || drag || !e.isPrimary || e.button!==0)return;
-      const data=ranges.get(field);
+      const data=railData(field);
       const band=e.target.closest('.band');
       const w=band && !rail.classList.contains('adding')?data[+band.dataset.i]:null;
+      if(group&&!group.on&&field===std&&!w){inspect(field,Math.floor(fraction(e,rail)*24));return}
       const t=pos(e);
       rail.setPointerCapture(e.pointerId);
       const tiny=w && e.pointerType==='touch' && band.getBoundingClientRect().width<42;
@@ -963,12 +1385,13 @@ function mountDraft(slot, refreshBoard) {
         else b=at;
       }
       drag.next={a,b};
-      const ok=allowed(ranges.get(field),w,a,b);
+      const data=railData(field);
+      const ok=allowed(data,w,a,b)&&(!lockedRail(field)||(a>=bounds(5)[0]&&b<=bounds(5)[1]));
       rail.classList.toggle('invalid',!ok);
       showMetrics(field,ok?drag.next:null,ok?'drag':'error');
-      if(w)updateRow(field,slots.querySelectorAll('[data-pick]')[ranges.get(field).indexOf(w)],ok?drag.next:w);
+      if(w&&!lockedRail(field))updateRow(field,slots.querySelectorAll('[data-pick]')[data.indexOf(w)],ok?{...w,...drag.next}:w);
       const bag=rail.querySelector('.bands');
-      let preview=w?bag.children[ranges.get(field).indexOf(w)]:bag.querySelector('.preview');
+      let preview=w?bag.children[data.indexOf(w)]:bag.querySelector('.preview');
       if(!preview){preview=document.createElement('div');preview.className='band preview';bag.append(preview)}
       preview.style.left=Math.min(a,b)/14.4+'%';
       preview.style.width=Math.abs(b-a)/14.4+'%';
@@ -984,6 +1407,17 @@ function mountDraft(slot, refreshBoard) {
 
       const data=ranges.get(field);
       if(e.type!=='pointerup'){render(field);return}
+      if(lockedRail(field)){
+        const spans=group.spans.slice();
+        if(!next){
+          if(w)bar.querySelectorAll('[data-edge=a]')[spans.indexOf(w)]?.focus();
+          else inspect(field,Math.floor(fraction(e,rail)*24));
+          return;
+        }
+        if(w)spans[spans.indexOf(w)]=next;else spans.push(next);
+        commitSpans(spans.sort((x,y)=>x.a-y.a));return;
+      }
+      if(group&&!next&&field===std&&w){render(std,w);times(w);return}
       if(!next && w && e.clientY>=rail.getBoundingClientRect().bottom-22){
         selected=w;select(field,w);
         if(e.pointerType==='touch')slots.querySelector('.fine').scrollIntoView({block:'nearest'});
@@ -996,7 +1430,7 @@ function mountDraft(slot, refreshBoard) {
         return;
       }
       if(w)Object.assign(w,next);else data.push(next);
-      data.sort((x,y)=>x.a-y.a);
+      data.sort((x,y)=>(x.pid??0)-(y.pid??0)||x.a-y.a);
       render(field,w||next);changed();
     };
     rail.onpointerup=rail.onpointercancel=rail.onlostpointercapture=endDrag;
@@ -1042,7 +1476,7 @@ function mountDraft(slot, refreshBoard) {
     const fen=amount(cap);
     const inputs=f.querySelectorAll('[data-slot-budget]');
     const windows=ranges.get(f).map((w,i)=>{
-      const slot={start:clock(w.a),end:clock(w.b)};
+      const slot={...(group&&f===std?{pid:w.pid}:{}),start:clock(w.a),end:clock(w.b)};
       if(w.amount?.trim())slot.fen=amount(inputs[i],w.amount);
       return slot;
     });
@@ -1092,9 +1526,10 @@ function mountDraft(slot, refreshBoard) {
     form.querySelector('[aria-invalid]')?.removeAttribute('aria-invalid');
     showTotal();
   }
-  async function open(day) {
+  async function open(day,prefer=null) {
     const id=++request;
     current=day;
+    undoSpans=null;group=null;expandedPlans.clear();
     date.min=beijingDay();
     date.value=day;
     date.previousElementSibling.textContent=day+'  ▾';
@@ -1117,8 +1552,20 @@ function mountDraft(slot, refreshBoard) {
     showTotal();
     try {
       const data=await api(day);
+      if(data.multi&&!linked)linked=await import('./linked-slots.mjs');
       if (!editor.open || id!==request) return;
       if(data.day!==day) throw Error('日期不符');
+      multi=data.multi;
+      const view=multi?.staged||multi?.live;
+      group=null;
+      if(multi&&(prefer??!!(view||data.mode==='preview'))){
+        group=view?decodeGroup(view):defaultGroup(day);
+        if(view)data.rows=view.rows;
+        else data.rows.standard.windows=[];
+        data.automatic=!!(multi.live&&!multi.staged&&multi.allowed);
+        data.canSchedule=multi.allowed;
+      }
+      groupTools();
       revision=data.version;
       canSchedule=!!data.canSchedule;
       automatic.checked=data.automatic ?? (data.mode!=='manual' && canSchedule);
@@ -1127,7 +1574,7 @@ function mountDraft(slot, refreshBoard) {
       automatic.disabled=!canSchedule;
       actionLabel();
       drawHistory(data.hourly);
-      source.textContent=data.mode==='auto'?data.source:'';
+      source.textContent=group?(multi.staged?'多计划草稿 · 未生效':multi.live?'当前托管排期':''):data.mode==='auto'?data.source:'';
       for (const field of fields) {
         const row=data.rows[field.dataset.channel];
         const money=field.querySelector('input');
@@ -1139,7 +1586,7 @@ function mountDraft(slot, refreshBoard) {
         setRanges(field,row.windows);
         field.disabled=false;
       }
-      pickedField=null;
+      syncGroup();pickedField=null;
       restore();
       showTotal();
       submit.disabled=false;
@@ -1158,7 +1605,8 @@ function mountDraft(slot, refreshBoard) {
   };
   form.oninput=e=>{
     const field=e.target.closest('fieldset');
-    if(!field)return;
+    if(!field||bar.contains(e.target))return;
+    if(e.target===cap&&group?.on)syncGroup();
     const i=e.target.dataset.slotBudget;
     if(i!=null)ranges.get(field)[+i].amount=e.target.value;
     changed();
@@ -1173,6 +1621,9 @@ function mountDraft(slot, refreshBoard) {
       (inputs.find(i=>!i.value)||inputs[0]||field.querySelector('.plan-channel input')).focus();
     }
   }
+  pickMode.onclick=()=>{
+    if(!dirty||confirm('放弃当前修改并切换配置？'))open(current,!group)
+  };
   button.onclick=()=>editPlan();
   footer.querySelector('.plan-actions [type=button]').onclick=()=>{if (!busy) editor.close()};
   editor.oncancel=e=>{
@@ -1184,6 +1635,7 @@ function mountDraft(slot, refreshBoard) {
     if (!table.hidden || !revision || busy || drag || date.value!==current) return;
     try {
       const rows=read();
+      if(group){reviewGroup(rows);return}
       busy=submit.disabled=date.disabled=true;
       fields.forEach(f=>f.disabled=true);
       manual.disabled=automatic.disabled=true;
@@ -1200,7 +1652,7 @@ function mountDraft(slot, refreshBoard) {
     }
     finally {manual.disabled=false;automatic.disabled=!canSchedule;busy=submit.disabled=date.disabled=false;fields.forEach(f=>f.disabled=false)}
   };
-  return {update,tick:progress.tick,close(){editor.remove();progress.remove()}};
+  return {update,tick:progress.tick,close(){popup.remove();overviewList.remove();editor.remove();progress.remove()}};
 }
 
 const el = id => document.getElementById(id);
@@ -1406,23 +1858,28 @@ function planSwitch(plan,remaining) {
             ${managed?'':`<i class="fa-solid fa-${running?'pause':'play'}" aria-hidden="true"></i>`}${label}</button>`:''
     };
 }
+function campaignLabel(id){
+    return ({massage_morning:'AI·按摩·早',massage_midday:'AI·按摩·中',massage_evening:'AI·按摩·晚',
+        fascia:'AI·筋膜刀·专项',spa:'AI·精油SPA·专项'})[id]??'标准版';
+}
 function controlNotice() {
     const holds=board.control?.holds;
-    const blocked=['fast','standard'].filter(id=>holds?.[id]);
+    const blocked=Object.keys(holds||{}).filter(id=>holds[id]);
     if(blocked.length){
-        const names=blocked.map(id=>specs[id].title).join('、');
+        const names=blocked.map(id=>specs[id]?.title??campaignLabel(id)).join('、');
         const active=blocked.every(id=>holds[id]==='active');
         return names+(active?' 暂停未生效，最近核验仍在推广。':' 暂停结果待确认。')+'请到经营宝核对，系统不会自动重复点击暂停。';
     }
     const job=board.control?.job;
     if (!job || job.resolvedAt) return '';
-    const name=specs[job.channel].title;
+    const name=specs[job.channel]?.title??campaignLabel(job.channel);
     const verb=job.target==='推广中'?'启动':'暂停';
     if (job.state==='queued') return name+' · '+verb+'请求已提交，等候 miniDesktop 接收';
     if (job.state==='running') return name+' · 正在核实'+verb+'结果';
     const end=job.completedAt??job.requestedAt;
     if (Date.now()-end>300000) return '';
-    const plan=board.flows.find(f=>f.id===job.channel);
+    const m=board.plan?.multi?.metrics?.[job.channel];
+    const plan=board.flows.find(f=>f.id===job.channel)??(m?{last:m.last,metrics:m}:null);
     const observed=Date.parse(board.day+'T'+plan?.last+'+08:00');
     const current=plan?.metrics?.status;
     if (board.capturedAt>end && observed>end && !['数据陈旧','来源未接入'].includes(plan.state) &&
@@ -1604,7 +2061,10 @@ function paintPromotion() {
         plan.metrics=configuredMetrics(plan.metrics,board.plan,plan.id,board.day);
     }
     const savedRows=board.plan?.mode==='manual' && board.plan.day===board.day ? board.plan.rows : null;
-    const totals=promotionBudget(plans.map(p=>p.metrics||{}));
+    const live=board.plan.multi?.live;
+    const totals=promotionBudget(live?[plans[0].metrics,...['standard','massage_morning','massage_midday','massage_evening','fascia','spa']
+        .map((id,i)=>({...board.plan.multi.metrics?.[id],budget:i===0?live.rows.standard.fen:0}))]:plans.map(p=>p.metrics||{}));
+    if(live)plans[1].title='标准版 · 原按摩';
     const row=plans.find(p=>p.id===channel);
     const m=row.metrics || {};
     const outdated=plans.filter(p=>p.state==='数据陈旧').map(p=>p.title);

@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS promotion_control_agent (
 CREATE TABLE IF NOT EXISTS promotion_commands (
     request_id TEXT PRIMARY KEY,
     business_date TEXT NOT NULL,
-    channel TEXT NOT NULL CHECK(channel IN ('fast','standard')),
+    channel TEXT NOT NULL CHECK(channel IN ('fast','standard','massage_morning','massage_midday','massage_evening','fascia','spa')),
     target TEXT NOT NULL CHECK(target IN ('推广中','已暂停')),
     captured_ms INTEGER NOT NULL,
     actor TEXT NOT NULL,
@@ -47,7 +47,7 @@ CREATE TABLE IF NOT EXISTS promotion_schedule_agent (
 );
 CREATE TABLE IF NOT EXISTS promotion_schedule_runs (
     business_date TEXT NOT NULL,
-    channel TEXT NOT NULL CHECK(channel IN ('fast','standard')),
+    channel TEXT NOT NULL CHECK(channel IN ('fast','standard','massage_morning','massage_midday','massage_evening','fascia','spa')),
     start_ms INTEGER NOT NULL,
     end_ms INTEGER NOT NULL,
     initial_fen INTEGER NOT NULL CHECK(initial_fen>=0),
@@ -100,7 +100,7 @@ END;
 -- One pending check per plan. A save during a merchant read waits for the next lease.
 CREATE TABLE IF NOT EXISTS promotion_rechecks (
     business_date TEXT NOT NULL,
-    channel TEXT NOT NULL CHECK(channel IN ('fast','standard')),
+    channel TEXT NOT NULL CHECK(channel IN ('fast','standard','massage_morning','massage_midday','massage_evening','fascia','spa')),
     revision TEXT NOT NULL,
     saved_ms INTEGER NOT NULL,
     prior_lease TEXT,
@@ -196,7 +196,14 @@ END;
 -- Independent of the current verification and the collector's rolling window.
 CREATE TABLE IF NOT EXISTS promotion_ad_history (
     business_date TEXT NOT NULL,
-    channel TEXT NOT NULL CHECK (channel IN ('fast','standard')),
+    channel TEXT NOT NULL CHECK (channel IN ('fast','standard','massage_morning','massage_midday','massage_evening','fascia','spa')),
     series TEXT NOT NULL CHECK (json_valid(series)),
     PRIMARY KEY (business_date,channel)
 ) WITHOUT ROWID;
+
+-- Staged changes never participate in a scheduler poll.
+CREATE TABLE IF NOT EXISTS promotion_group_drafts (
+    business_date TEXT PRIMARY KEY,
+    revision TEXT NOT NULL,
+    plan TEXT NOT NULL CHECK(json_valid(plan))
+);

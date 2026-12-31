@@ -1,3 +1,4 @@
+import {channels,extra,compatible,multiEnabled,groupRemaining} from './campaigns.mjs';
 import { parseDevice, pulse, recordReceipt } from './promotion-execution.mjs';
 import { schedulePoll, latestCommands, stopUnconfirmed } from './promotion-schedule.mjs';
 import { json } from './app/response.mjs';
@@ -119,7 +120,7 @@ export async function requestControl(request,env,day,actor) {
 // Grant the next pause attempt once, while the original command still owns
 // this plan. A previous slot's failure cannot interrupt a new slot.
 async function approvePauseRetry(db,day,now,{id,channel,attempt}) {
-    if(![2,3].includes(attempt)||!['fast','standard'].includes(channel))return stale();
+    if(![2,3].includes(attempt)||!channels.includes(channel))return stale();
     const row=await db.prepare(`SELECT c.revision,c.requested_ms,d.plan,c.actor
         FROM promotion_commands c LEFT JOIN daily_operations_drafts d ON d.business_date=c.business_date
         WHERE c.request_id=? AND c.channel=? AND c.business_date=? AND c.target='已暂停'
@@ -128,7 +129,7 @@ async function approvePauseRetry(db,day,now,{id,channel,attempt}) {
     if(!row)return stale();
     const draft=JSON.parse(row.plan||'null');
     if(row.actor==='scheduler'&&!draft?.automatic)return stale();
-    const starts=draft?.automatic ? draft[channel].windows.map(w=>Date.parse(day+'T'+w.start+':00+08:00')) : [];
+    const starts=draft?.automatic ? (draft[channel]?.windows??[]).map(w=>Date.parse(day+'T'+w.start+':00+08:00')) : [];
     const deadline=Math.min(row.requested_ms+TTL, ...starts.filter(t=>t>row.requested_ms));
     if(now+15000>=deadline)return stale();
     const result=await db.prepare(`INSERT INTO promotion_execution(request_id,attempt)
@@ -155,7 +156,7 @@ export async function runControl(request,env,day,task) {
         if(env.PROMOTION_SCHEDULE_ENABLED!=='1' || typeof body?.id!=='string')return stale();
         if(body.target==='已暂停')return approvePauseRetry(db,day,now,body);
         // A newer *verified* read is safe only if the protected values are unchanged.
-        const row=await db.prepare(`SELECT c.channel,c.captured_ms,COALESCE(a.spent_fen,r.initial_fen) AS expected_spent,e.platform_fen,
+        const row=await db.prepare(`SELECT c.channel,c.captured_ms,json_extract(d.plan,'$.group') AS grouped,COALESCE(a.spent_fen,r.initial_fen) AS expected_spent,e.platform_fen,
             s.captured_at,json_extract(s.payload,'$.day') AS day,json_extract(s.payload,'$.flows') AS flows,
             v.state AS verification,v.request_id=json_extract(s.payload,'$.verificationId') AS matched,
             recovery.second_read AS recovery_read, v.request_id AS read_id,
@@ -176,6 +177,10 @@ export async function runControl(request,env,day,task) {
             AND c.target='推广中' AND r.end_ms>? AND json_extract(d.plan,'$.automatic')=1`)
             .bind(body.id,day,now-TTL,now+5000).first();
         if(!row || row.day!==day || row.captured_at>now || now-row.captured_at>=TTL)return stale();
+        if(extra.includes(row.channel)&&!row.grouped)return stale();
+        if(row.grouped&&row.channel!=='fast'&&(!multiEnabled(env)||row.verification!=='verified'||!row.matched||
+            groupRemaining(JSON.parse(row.grouped),JSON.parse(row.flows),day,now)<=0||
+            !compatible(row.channel,JSON.parse(row.flows),day,now)))return stale();
         const flow=JSON.parse(row.flows).find(f=>f.id===row.channel);
         const checked=Date.parse(day+'T'+flow?.last+'+08:00');
         // Automatic recovery is tied to this exact confirmed pair. A failed or
@@ -210,7 +215,7 @@ export async function runControl(request,env,day,task) {
         const row=claim.results[0];
         if (!row) {
             const enabled=env.PROMOTION_SCHEDULE_ENABLED==='1' && request.headers.get('X-Promotion-Scheduler')==='1';
-            return json({job:enabled?await schedulePoll(db,day,now,TTL,device):null});
+            return json({job:enabled?await schedulePoll(db,day,now,TTL,device,multiEnabled(env)):null});
         }
         const snapshot=await db.prepare('SELECT captured_at,payload FROM daily_operations_source WHERE id=1').first();
         const flow=snapshot && JSON.parse(snapshot.payload).flows.find(f=>f.id===row.channel);
@@ -228,7 +233,7 @@ export async function runControl(request,env,day,task) {
     }
     if (task!=='control-result') return json({error:'无效操作'},400);
     const body=await request.json().catch(()=>null);
-    if (!body || typeof body.id!=='string' || !['fast','standard'].includes(body.channel) ||
+    if (!body || typeof body.id!=='string' || !channels.includes(body.channel) ||
         !['verified','failed','unknown'].includes(body.state)) return json({error:'回执格式无效'},400);
     const status=body.status;
     if ((status!=null || body.state==='verified') && !['推广中','已暂停'].includes(status)) return stale();

@@ -25,3 +25,16 @@ test('reconcile every page before zero filling absent hours and excluding unrela
     assert.throws(()=>promotionHours(copy));
   }
 });
+
+test('deal orders include delayed purchases, reconcile unrelated rows and never infer an absent column',()=>{
+  const page={dates:['2026-12-28','2026-12-28'],page:1,more:false,total:[3,750,4],
+    rows:[['12-28','22:00~23:00','fast',0,0,1],['12-28','12:00~13:00','standard',2,500,1],
+          ['12-28','13:00~14:00','other',1,250,2]]};
+  const [row]=promotionHours([page]);
+  assert.equal(row.fast.dealOrders[22],1);
+  assert.equal(row.standard.dealOrders[13],0);
+  assert.throws(()=>promotionHours([{...page,total:[3,750,3]}]));
+  page.rows[0].pop();
+  assert.throws(()=>promotionHours([page]));
+  assert.equal(promotionHours([{...page,total:[3,750]}])[0].fast.dealOrders,undefined);
+});

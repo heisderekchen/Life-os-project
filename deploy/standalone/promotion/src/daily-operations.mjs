@@ -1,3 +1,4 @@
+import {extra,channels,compileGroup,groupView,publicRows,multiEnabled} from './campaigns.mjs';
 import { archiveEntries, archiveInsert, backfill, readArchive, withArchive } from './ad-history.mjs';
 import { matchesCollector } from './collector.mjs';
 import { resolveStops } from './promotion-execution.mjs';
@@ -11,6 +12,21 @@ import { controlsEnabled, controlStatus, requestControl, runControl } from './pr
 const FRESH_MS = 300_000;
 const STEPS = { fast: 7, standard: 6 };
 const TIME = /^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/;
+// Optional device records are reference data only. Never accept arbitrary device fields.
+function bidCatalog(source) {
+    const catalog={}
+    for(const key of ['standard',...extra]){
+        const entry=source?.[key]
+        if(!entry)continue
+        const {bids,premium,squares}=entry
+        if(!count(premium)||premium>100000||!count(squares)||squares>100||
+            !Array.isArray(bids)||!bids.length||bids.length>20||!bids.every(row=>
+                Array.isArray(row)&&row.length===3&&typeof row[0]==='string'&&
+                /^[一-鿿A-Za-z ]{1,32}$/u.test(row[0])&&row.slice(1).every(n=>count(n)&&n<=100000)))continue
+        catalog[key]={bids,premium,squares}
+    }
+    return catalog
+}
 const count = n => Number.isSafeInteger(n) && n >= 0;
 const text = value => typeof value === 'string' && value.length <= 512;
 const dayKey = d => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)
@@ -25,7 +41,7 @@ function flowSummary(f, id, day, capturedAt) {
         && ['来源未接入','数据陈旧','阻塞','待执行','进行中','尝试但未验收','已验收'].includes(f.state));
     const metrics = {};
     const m = f.metrics || {};
-    for (const key of ['spent','budget','clicks','views','address','calls','deals','favorites']) {
+    for (const key of ['spent','budget','clicks','views','address','calls','deals','favorites','dealOrders']) {
         if (m[key] != null) {
             check(count(m[key]));
             metrics[key] = m[key];
@@ -88,8 +104,10 @@ function traffic(h, today) {
             check(dayKey(row.day) && row.day < today && !seen.has(row.day));
             seen.add(row.day);
             const result = {day:row.day};
-            if (field === 'partialAds') check((row.fast === null) !== (row.standard === null));
-            for (const key of ['fast','standard']) {
+            if (field === 'partialAds') check((row.fast === null) !== (row.standard === null) ||
+                (row.fast===null && row.standard===null && extra.some(id=>row[id])));
+            for (const key of channels) {
+                if(extra.includes(key)&&row[key]==null)continue;
                 if (field === 'partialAds' && row[key] === null) {
                     result[key] = null;
                     continue;
@@ -98,6 +116,11 @@ function traffic(h, today) {
                 check(series(clicks) && series(spent) && clicks.every((n,i) =>
                     n <= 99999999 && spent[i] <= 99999999 && (n || !spent[i])));
                 result[key] = {clicks,spent};
+                const orders = row[key].dealOrders;
+                if (orders !== undefined) {
+                    check(series(orders) && orders.every(n => n <= 99999999));
+                    result[key].dealOrders = orders;
+                }
             }
             return result;
         });
@@ -220,12 +243,26 @@ export async function syncOperations(request, env, today) {
     try {
         const raw = await request.text();
         check(bytes.encode(raw).length <= 512000);
-        const {day, capturedAt, flows, hourly, template} = JSON.parse(raw);
+        const {day, capturedAt, flows, hourly, template, campaigns, catalog} = JSON.parse(raw);
         check(day === today && count(capturedAt) && capturedAt <= Date.now() + 30000
             && Date.now() - capturedAt <= FRESH_MS && flows.length === 2
             && new Date(capturedAt + 28800000).toISOString().startsWith(day));
-        payload = {day, capturedAt, flows:Object.keys(STEPS).map((id,i) => flowSummary(flows[i],id,day,capturedAt)),
+        payload = {day, capturedAt, catalog:bidCatalog(catalog), flows:Object.keys(STEPS).map((id,i) => flowSummary(flows[i],id,day,capturedAt)),
             hourly:traffic(hourly,today), template:template == null ? null : validateDraft(template)};
+        for(const key of extra){
+            const m=campaigns?.[key];
+            if(!m)continue;
+            // Optional rows cannot invalidate either legacy reading. Never inherit missing data.
+            try{
+                const seen=Date.parse(m.observed);
+                check(seen<=capturedAt+1000 && capturedAt-seen<90000 && count(m.spent) && m.status);
+                const local=new Date(seen+28800000).toISOString();
+                check(local.startsWith(day));
+                const f=flowSummary({id:'standard',last:local.slice(11,19),step:0,passed:[],state:'进行中',
+                    evidence:[],issue:'',action:'',source:'经营宝',metrics:m},'standard',day,capturedAt);
+                payload.flows.push({...f,id:key});
+            }catch{/* leave unverified */}
+        }
     } catch {
         return json({error:'运营记录无效或不属于今天'},400);
     }
@@ -233,7 +270,9 @@ export async function syncOperations(request, env, today) {
     const cutoff = Date.now()-LEASE_MS;
     let observed;
     if (id) {
-        const readings = payload.flows;
+        const readings = payload.flows.slice(0,2);
+        const start=await env.DB.prepare('SELECT requested_ms FROM promotion_verification WHERE request_id=?').bind(id).first('requested_ms');
+        payload.flows=payload.flows.filter((f,i)=>i<2||(Number.isSafeInteger(start)&&Date.parse(today+'T'+f.last+'+08:00')+999>=start));
         if (readings.some(f=>!f.metrics.status || !count(f.metrics.spent) || !TIME.test(f.last)
             || ['来源未接入','数据陈旧'].includes(f.state))) return json({error:'未取得两个计划的新记录'},400);
         payload.verificationId = id;
@@ -290,7 +329,8 @@ export async function syncOperations(request, env, today) {
 async function saveDraft(request, env, today) {
     const db=env.DB;
     let automatic;
-    let day, version, rows;
+    let day, version, rows, stageVersion;
+    const multi=new URL(request.url).searchParams.get('multi')==='1';
     try {
         const raw = await request.text();
         check(raw.length <= 200000);
@@ -298,31 +338,52 @@ async function saveDraft(request, env, today) {
         ({day, version} = body);
         automatic=body.automatic;
         check((automatic===undefined || typeof automatic==='boolean') &&
-            Object.keys(body).length === (automatic===undefined?3:4) && dayKey(day) && day >= today && text(version) && version);
-        rows = validateDraft(body.rows);
+            Object.keys(body).length === (multi?6:automatic===undefined?3:4) && dayKey(day) && day >= today && text(version) && version);
+        if(multi){
+            stageVersion=body.stageVersion;
+            check(text(stageVersion)&&stageVersion&&typeof automatic==='boolean');
+            rows=compileGroup(day,body.rows,body.group);
+        }else rows = validateDraft(body.rows);
     } catch {
         return json({error:'请检查投放日期、预算、出价和时段，时段不能重叠'},400);
     }
     const revision = crypto.randomUUID();
+    if(multi&&!automatic){
+        const saved=await db.prepare(`INSERT INTO promotion_group_drafts(business_date,revision,plan)
+            SELECT ?,?,? WHERE COALESCE((SELECT revision FROM promotion_group_drafts WHERE business_date=?),'new')=?
+            AND COALESCE((SELECT revision FROM daily_operations_drafts WHERE business_date=?),'new')=?
+            ON CONFLICT(business_date) DO UPDATE SET revision=excluded.revision,plan=excluded.plan`)
+            .bind(day,revision,JSON.stringify(rows),day,stageVersion,day,version).run();
+        return saved.meta.changes?json({day,stageVersion:revision}):json({error:'配置已变化，请重新打开'},409);
+    }
+    if(multi&&!multiEnabled(env))return json({error:'多计划尚未授权托管，请保存草稿'},409);
+    if(!multi&&version!=='new'&&await db.prepare(`SELECT 1 FROM daily_operations_drafts
+            WHERE business_date=? AND revision=? AND json_type(plan,'$.group')='object'`).bind(day,version).first())
+        return json({error:'当前已使用多计划，请在多计划配置中调整'},409);
     if (automatic) {
         if (!controlsEnabled(env) || env.PROMOTION_SCHEDULE_ENABLED!=='1')
             return json({error:'自动启停尚未开通'},409);
-        const slots=Object.values(rows).flatMap(r=>r.windows);
-        if (!slots.length || slots.some(w=>!(w.fen>0)))
+        const slots=channels.flatMap(k=>rows[k]?.windows??[]);
+        if ((!slots.length && !rows.group?.windows.length) || slots.some(w=>!(w.fen>0)))
             return json({error:'自动启停需设置时段，并为每段填写大于零的预算'},400);
     }
     const plan = JSON.stringify(automatic===undefined?rows:{...rows,automatic});
     // Don't hand control to an operator while a merchant click is in flight.
     const handover=!automatic && version!=='new' && day===today && controlsEnabled(env);
+    const stageGate=multi?` AND COALESCE((SELECT revision FROM promotion_group_drafts WHERE business_date=?),'new')=?
+        AND NOT EXISTS(SELECT 1 FROM promotion_commands WHERE business_date=? AND state IN ('running','queued') AND requested_ms>?)`:'';
+    const stageArgs=multi?[day,stageVersion,day,Date.now()-90000]:[];
     const statement = version === 'new'
         ? db.prepare(`INSERT INTO daily_operations_drafts(business_date,revision,plan)
-            VALUES(?,?,?) ON CONFLICT(business_date) DO NOTHING`).bind(day,revision,plan)
+            SELECT ?,?,? WHERE 1${stageGate} ON CONFLICT(business_date) DO NOTHING`).bind(day,revision,plan,...stageArgs)
         : db.prepare(`UPDATE daily_operations_drafts SET revision=?,plan=?,updated_at=CURRENT_TIMESTAMP
-            WHERE business_date=? AND revision=?${handover?` AND NOT EXISTS (
+            WHERE business_date=? AND revision=?${stageGate}${handover?` AND NOT EXISTS (
                 SELECT 1 FROM promotion_commands WHERE business_date=? AND actor='scheduler'
                 AND state='running' AND requested_ms>?)`:''}`)
-            .bind(revision,plan,day,version,...(handover?[day,Date.now()-90000]:[]));
+            .bind(revision,plan,day,version,...stageArgs,...(handover?[day,Date.now()-90000]:[]));
     const writes=[statement];
+    if(multi)writes.push(db.prepare(`DELETE FROM promotion_group_drafts WHERE business_date=? AND revision=?
+        AND EXISTS(SELECT 1 FROM daily_operations_drafts WHERE business_date=? AND revision=?)`).bind(day,stageVersion,day,revision));
     if(automatic && day===today){
         const now=Date.now();
         const prior=version==='new'?null:JSON.parse(await db.prepare(
@@ -330,9 +391,9 @@ async function saveDraft(request, env, today) {
         ).bind(day,version).first('plan') || 'null');
         // Only an accepted draft can create work. Preserve a running collector's lease,
         // then ask for a second read even if the normal cooldown has not elapsed.
-        for(const channel of ['fast','standard']){
+        for(const channel of channels){
             // No automatic takeover of a channel that was never configured.
-            if(!rows[channel].windows.length && !(prior?.automatic && prior[channel].windows.length))continue;
+            if(!rows[channel]?.windows.length && !(prior?.automatic && prior[channel]?.windows.length))continue;
             writes.push(db.prepare(`INSERT OR REPLACE INTO promotion_rechecks
                 SELECT business_date,?,revision,?,(SELECT request_id FROM promotion_verification WHERE id=1)
                 FROM daily_operations_drafts WHERE business_date=? AND revision=?`)
@@ -366,12 +427,13 @@ export async function dailyOperations(request, env, url, today, actor) {
     const day = url.searchParams.get('day') ?? today;
     if (!dayKey(day) || day < today) return json({error:'请选择今天或未来日期'},400);
     const oldest = new Date(Date.parse(today)-90*86400000).toISOString().slice(0,10);
-    const [source, draft, task, trafficSnapshot, archive] = await db.batch([
+    const [source, draft, task, trafficSnapshot, archive, staged] = await db.batch([
         db.prepare('SELECT payload FROM daily_operations_source WHERE id=1'),
         db.prepare('SELECT revision,plan FROM daily_operations_drafts WHERE business_date=?').bind(day),
         db.prepare('SELECT state,requested_ms,trigger_kind,last_poll_ms FROM promotion_verification WHERE business_date=?').bind(today),
         db.prepare('SELECT payload FROM promotion_redemptions WHERE id=1'),
-        readArchive(db,oldest,today)
+        readArchive(db,oldest,today),
+        db.prepare('SELECT revision,plan FROM promotion_group_drafts WHERE business_date=?').bind(day)
     ]);
     const latest = JSON.parse(source.results[0]?.payload || 'null');
     const current = latest?.day === today ? latest : null;
@@ -383,9 +445,13 @@ export async function dailyOperations(request, env, url, today, actor) {
     const automatic=rows.automatic;
     delete rows.automatic;
     const canSchedule=controlsEnabled(env) && env.PROMOTION_SCHEDULE_ENABLED==='1';
-    const plan = {day, rows, automatic, canSchedule, version:saved?.revision || 'new', mode:saved?'manual':template?'auto':'preview',
+    const pending=staged.results[0];
+    const plan = {day, rows:publicRows(rows), automatic, canSchedule, version:saved?.revision || 'new', mode:saved?'manual':template?'auto':'preview',
         source:saved?'工作台 已保存':template?'来自 Get2Work 今日配置':'待设置',
         hourly:current?.hourly || {asOf:today,daily:[],samples:[],profiles:[]}};
+    const metrics=Object.fromEntries((current?.flows||[]).filter(f=>f.id!=='fast').map(f=>[f.id,{...f.metrics,last:f.last}]));
+    plan.multi={catalog:bidCatalog(current?.catalog),allowed:canSchedule&&multiEnabled(env),stageVersion:pending?.revision??'new',
+        staged:pending?groupView(JSON.parse(pending.plan)):null,live:groupView(rows),metrics};
     plan.hourly = withArchive(plan.hourly,archive.results);
     plan.hourly.redemptions = JSON.parse(trafficSnapshot.results[0]?.payload || '[]');
     if (url.searchParams.has('day')) return json(plan);
@@ -424,5 +490,5 @@ export async function dailyOperations(request, env, url, today, actor) {
                 failed?check.requestedAt+45000:null;
         }
     }
-    return json({day:today,flows,plan,control,verification:check,capturedAt});
+    return json({day:today,flows:flows.slice(0,2),plan,control,verification:check,capturedAt});
 }
