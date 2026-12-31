@@ -145,3 +145,20 @@ test('four Wednesday daily totals stay available without inventing hourly visito
         assert.equal(result.estimated,0);
     }
 });
+
+test('orders per 100 yuan use matched plan, dates, minute weights and actual spend',()=>{
+    const code=readFileSync(new URL('../public/daily-operations.js',import.meta.url),'utf8');
+    const pick=vm.runInNewContext(code.slice(code.indexOf('function adReference'),code.indexOf('const beijingDay'))+'\nadReference');
+    const data=(n,fen)=>({clicks:[1,1,0],spent:[fen,1000,0],dealOrders:[n,0,1]});
+    const rows=[{day:'a',fast:data(2,3000),standard:data(1,1000)},{day:'b',fast:data(0,1000),standard:null}];
+    const rate=(method,plan='fast',a=0,b=60)=>pick(rows,['a','b'],method,plan).stats({a,b}).ordersPer100;
+    assert.equal(rate('avg'),5);
+    assert.equal(rate('total'),5);
+    assert.equal(rate('weighted'),40000/7000);
+    assert.equal(rate('avg','standard'),10);
+    assert.equal(rate('total','fast',30,120),2.5);
+    assert.equal(rate('avg','fast',60,120),0);
+    assert.equal(rate('avg','fast',120,180),undefined);
+    delete rows[1].fast.dealOrders;
+    assert.equal(rate('avg'),undefined);
+});

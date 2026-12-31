@@ -1,4 +1,4 @@
-import { store, fastId, standardId } from './promotion-device.mjs';
+import { bindings, store, standardId } from './promotion-device.mjs';
 const root = 'https://e.dianping.com';
 const reportUrl=root+'/shopdiy-node/promopoiid/'+store+'/report';
 const listUrl=root+'/app/peon-hornet-promo/promopoiid/'+store+'/html/promo-list.html';
@@ -36,32 +36,35 @@ export function visiblePlanRows(date) {
     // Optional columns are configurable. Never interpret a neighbour (e.g. shares) as favorites.
     const columns=[...heading.cells].map(c=>c.innerText.replace(/\s/g,''));
     const idx=columns.indexOf('收藏(次)');
+    const order=columns.indexOf('团购订单量(个)');
     return [...document.querySelectorAll('tr[data-row-key]')].map(r=>{
       const cells=[...r.cells].map(c=>c.innerText.trim());
       const favorite=idx>=13 && idx===columns.lastIndexOf('收藏(次)') && cells.length===columns.length
         ? cells[idx] : null;
-      return [r.dataset.rowKey,...cells.slice(0,13),favorite];
+      const orders=order>=13 && order===columns.lastIndexOf('团购订单量(个)') && cells.length===columns.length
+        ? cells[order] : null;
+      return [r.dataset.rowKey,...cells.slice(0,13),favorite,orders];
     });
 }
 
-async function plans(list, report) {
+export async function plans(list, report) {
   await list.waitForFunction(()=>document.querySelectorAll('tr[data-row-key]').length>0 && document.body.innerText.includes('高新园店'));
-  ensure(new URL(await list.url()).pathname===new URL(listUrl).pathname);
+  ensure((await list.url()).split(/[?#]/)[0]===listUrl);
   try {
     await list.waitForFunction(id=>document.querySelector('tr[data-row-key="'+id+'"]')?.cells[5]?.innerText.includes('美团'),standardId,{timeout:5000});
   } catch { /* Budget and spend remain available without bids. */ }
   const rows=await list.evaluate(visiblePlanRows,day);
   const result={};
-  for(const [id,key,name] of [[fastId,'fast','极速推广20260512557'],[standardId,'standard','按摩']]) {
+  for(const [key,[id,name]] of Object.entries(bindings)) {
     const found=rows?.filter(r=>r[0]===id && r[2].includes('高新园店') && r[3].split('\n')[0]===name);
-    if(found?.length!==1)continue;
+    if(found?.length!==1 || rows.filter(r=>r[0]===id).length!==1)continue;
     const r=found[0];
     if(!['已暂停','推广中','已结束'].includes(r[1]))continue;
     const budget=r[5].match(/^日预算(\d+)\s*元/)?.[1];
     result[key]={observed:new Date().toISOString(),status:r[1],spent:cents(r[10]),clicks:integer(r[8]),
       views:integer(r[7]),budget:budget ? Number(budget)*100 : null,
-      address:integer(r[11]),calls:integer(r[12]),deals:integer(r[13]),favorites:integer(r[14])};
-    if(key==='standard') {
+      address:integer(r[11]),calls:integer(r[12]),deals:integer(r[13]),favorites:integer(r[14]),dealOrders:integer(r[15])};
+    if(key!=='fast') {
       const bid=label=>cents(r[6].replace(/\s/g,'').match(new RegExp(label+'([0-9]+[.][0-9]{2})(?![0-9])'))?.[1]||'');
       result[key].bids={meituan:bid('美团'),dianping:bid('点评')};
     }
@@ -73,7 +76,7 @@ async function plans(list, report) {
     if(!await report.evaluate(()=>document.querySelector('input[value=TODAY]')?.checked))await report.click('text="今日"');
     await report.waitForFunction(d=>document.querySelector('input[placeholder="开始日期"]')?.value===d && document.body.innerText.includes('高新园店'),day);
     const mt=await platform(report,'美团'), dp=await platform(report,'点评');
-    for(const [key,name] of [['standard','按摩'],['fast','极速推广20260512557']]){
+    for(const [key,[,name]] of Object.entries(bindings)){
       const item=result[key];
       if(!item || !mt || !dp)continue;
       const split=[mt,dp].map(rows=>rows.filter(r=>r[0]===name));
@@ -101,7 +104,7 @@ async function history(report, list, data) {
   if(!records.length)return;
   await list.reload();
   await list.waitForFunction(()=>document.querySelectorAll('tr[data-row-key]').length>0 && document.body.innerText.includes('高新园店'));
-  for(const [key,id,name] of [['fast',fastId,'极速推广20260512557'],['standard',standardId,'按摩']]){
+  for(const [key,[id,name]] of Object.entries(bindings)){
     const item=data[key];
     if(!item)continue;
     const same = await list.evaluate(({id,date,name,status,spent,clicks})=>{

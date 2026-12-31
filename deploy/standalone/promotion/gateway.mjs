@@ -1,7 +1,7 @@
 import { widgetWatch, widgetSnapshot } from './src/widget-watch.mjs'
 import { redemptionIdentity, startRedemptions } from './src/redemptions.mjs'
 import { DatabaseSync } from 'node:sqlite'
-import { readFileSync } from 'node:fs'
+import { chmodSync, readFileSync } from 'node:fs'
 import { collectorBinding, controllerBound } from './src/collector.mjs'
 import { adapt } from './src/adapter.mjs'
 import { dailyOperations, syncOperations } from './src/daily-operations.mjs'
@@ -12,12 +12,20 @@ export function openStore(file) {
     const db=new DatabaseSync(file)
     try {
         db.exec('PRAGMA busy_timeout=1500; PRAGMA foreign_keys=ON;')
-        db.exec(readFileSync(new URL('./schema.sql',import.meta.url),'utf8'))
+        const schema=readFileSync(new URL('./schema.sql',import.meta.url),'utf8')
+        const previous=db.prepare("SELECT sql FROM sqlite_schema WHERE type='table' AND name='promotion_commands'").get()
+        if(previous && !previous.sql.includes('massage_morning') && file!==':memory:'){
+            const backup=file+'.pre-multi-'+Date.now()
+            db.prepare('VACUUM INTO ?').run(backup)
+            chmodSync(backup,0o600)
+        }
+        db.exec(schema)
+        widenChannels(db,schema)
         return db
     } catch(error) {db.close();throw error}
 }
 
-const assets=new Map([['','text/html'],['daily-operations.css','text/css'],['daily-operations.js','text/javascript']])
+const assets=new Map([['','text/html'],['daily-operations.css','text/css'],['daily-operations.js','text/javascript'],['linked-slots.mjs','text/javascript']])
 const denied=()=>json({error:'Forbidden'},403)
 export function promotionModule(file,base,settings) {
     const watch=widgetWatch()
@@ -26,6 +34,7 @@ export function promotionModule(file,base,settings) {
     const distinct = token => token && ![settings.PROMOTION_REDEMPTIONS_TOKEN,settings.HAPPYSPA_BENCH_OUTBOX_TOKEN,settings.AUTH_SECRET,
         settings.PERSONAL_WORKBENCH_ENTRY_KEY].includes(token) ? token : undefined
     const env={
+        PROMOTION_MULTI_ENABLED:settings.MYOS_PROMOTION_MULTI_ENABLED,
         fixedController:Boolean(settings.MYOS_PROMOTION_CONTROL_TOKEN),
         fixedCollector:Boolean(settings.MYOS_PROMOTION_SYNC_TOKEN),
         reservedKeys:[settings.AUTH_SECRET, settings.PERSONAL_WORKBENCH_ENTRY_KEY,
@@ -91,4 +100,26 @@ export function promotionModule(file,base,settings) {
             }})
         }
     }
+}
+
+// SQLite CHECK constraints require rebuilding the tables. Preserve all command IDs,
+// foreign keys, locks and receipts. Run only when opening a two-channel store.
+function widenChannels(db,schema){
+    const old=db.prepare("SELECT sql FROM sqlite_schema WHERE type='table' AND name='promotion_commands'").get()
+    if(old.sql.includes('massage_morning'))return
+    db.exec('PRAGMA foreign_keys=OFF; BEGIN IMMEDIATE')
+    try{
+        db.exec('DROP TRIGGER IF EXISTS promotion_recovery_superseded')
+        for(const name of ['promotion_commands','promotion_schedule_runs','promotion_rechecks','promotion_ad_history']){
+            const start=schema.indexOf('CREATE TABLE IF NOT EXISTS '+name+' (')
+            const ddl=schema.slice(start,schema.indexOf(';',start)+1)
+            db.exec(ddl.replace(name,name+'_wide'))
+            db.exec('INSERT INTO '+name+'_wide SELECT * FROM '+name+'; DROP TABLE '+name+
+                '; ALTER TABLE '+name+'_wide RENAME TO '+name)
+        }
+        db.exec(schema)
+        if(db.prepare('PRAGMA foreign_key_check').get())throw Error('Promotion migration integrity check failed')
+        db.exec('COMMIT')
+    }catch(error){db.exec('ROLLBACK');throw error}
+    finally{db.exec('PRAGMA foreign_keys=ON')}
 }

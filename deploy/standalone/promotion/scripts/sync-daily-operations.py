@@ -14,6 +14,9 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+CAMPAIGNS = ('massage_morning','massage_midday','massage_evening','fascia','spa')
+
+
 def promotion_history(rows, today):
     # Optional report failures must not block the current plan verification.
     from datetime import date
@@ -26,9 +29,9 @@ def promotion_history(rows, today):
             if day in days or day >= today:
                 return []
             item = {'day': day}
-            if row['fast'] is None and row['standard'] is None:
+            if row['fast'] is None and row['standard'] is None and not any(row.get(k) for k in CAMPAIGNS):
                 return []
-            for key in ('fast', 'standard'):
+            for key in ('fast', 'standard') + tuple(k for k in CAMPAIGNS if row.get(k)):
                 if row[key] is None:
                     item[key] = None
                     continue
@@ -40,6 +43,10 @@ def promotion_history(rows, today):
                 if any(cost and not n for n, cost in zip(clicks, spent)):
                     return []
                 item[key] = {'clicks': clicks, 'spent': spent}
+                orders = row[key].get('dealOrders')
+                if isinstance(orders, list) and len(orders) == 24 and all(
+                        type(n) is int and 0 <= n <= 99_999_999 for n in orders):
+                    item[key]['dealOrders'] = orders
             days[day] = item
     except (KeyError, TypeError, ValueError):
         return []
@@ -67,6 +74,16 @@ def include_favorites(board, reading):
         metrics['favorites'] = value
 
 
+def bid_catalog():
+    path = Path(os.getenv('MYOS_PROMOTION_DEVICE_FILE') or Path.home()/'.config'/'myos'/'promotion.json')
+    try:
+        source = json.loads(path.read_text(encoding='utf-8-sig')).get('catalog', {})
+        return {key: {field: source[key][field] for field in ('bids', 'premium', 'squares')}
+                for key in ('standard',) + CAMPAIGNS if key in source}
+    except (ValueError, OSError, KeyError, TypeError, AttributeError):
+        return {}
+
+
 def snapshot():
     from operations import dashboard, visible
     from hourly import history, private_read, BASE
@@ -89,7 +106,15 @@ def snapshot():
     for row in ads:
         key = 'ads' if row['fast'] and row['standard'] else 'partialAds'
         hourly.setdefault(key, []).append(row)
-    return dict(day=board['day'], capturedAt=captured_at, hourly=hourly, template=template,
+    # Missing campaigns are deliberately not carried over from the previous read.
+    campaigns = {}
+    if reading.get('day') == board['day'] and reading == visible():
+        for key in CAMPAIGNS:
+            item = reading.get(key)
+            if isinstance(item,dict) and not item.get('disconnected'):
+                campaigns[key] = {k:item[k] for k in ('observed','status','spent','clicks','views','budget',
+                    'address','calls','deals','favorites','parts','dealOrders') if k in item}
+    return dict(catalog=bid_catalog(), campaigns=campaigns, day=board['day'], capturedAt=captured_at, hourly=hourly, template=template,
                 flows=[{k: row[k] for k in fields if k in row} for row in board['flows'] if row['id'] in ('fast','standard')])
 
 

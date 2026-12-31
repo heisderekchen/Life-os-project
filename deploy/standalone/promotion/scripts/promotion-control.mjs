@@ -1,7 +1,9 @@
-import { store, fastId, standardId } from './promotion-device.mjs';
+import { store, bindings as plans, enabledPlans } from './promotion-device.mjs';
 // miniDesktop only. Supply a dedicated signed-in merchant page, never the read-only collector's page.
 const listURL='https://e.dianping.com/app/peon-hornet-promo/promopoiid/'+store+'/html/promo-list.html';
-const plans={fast:[fastId,'极速推广20260512557'],standard:[standardId,'按摩']};
+const legacy=key=>key==='standard'||key==='fast';
+const managed=Object.keys(plans).filter(key=>legacy(key)||enabledPlans.has(key));
+const allowedJob=job=>legacy(job.channel)||(enabledPlans.has(job.channel)&&job.scheduled===true);
 const shopDay=()=>new Date(Date.now()+28800000).toISOString().slice(0,10);
 
 // Scope a single native click to the exact control validated in this document.
@@ -19,6 +21,13 @@ export function merchantRow({url,id,name,job,apply,inspect=false,marker,checkOnl
     const start=status==='已暂停';
     if (!inspect && job.target!==(start?'推广中':'已暂停')) return null;
     if (start && !inspect) {
+        for(const [key,label] of job.peers??[]){
+            const others=document.querySelectorAll('tr[data-row-key="'+key+'"]');
+            const c=others[0]?.cells;
+            if(others.length!==1||!c[1]?.innerText.includes('高新园店')||
+                c[2]?.innerText.trim().split('\n')[0]!==label||
+                !['已暂停','已结束'].includes(c[0]?.innerText.trim()))return null;
+        }
         const spent=cells[9]?.innerText.trim().replace(/^(\d{1,3}(?:,\d{3})+)(?=\.\d{2}$)/,n=>n.replaceAll(',',''));
         const limit=cells[4]?.innerText.replace(/\s/g,'').match(/^日预算(\d+)元/);
         if (!limit || Number(limit[1])*100!==job.platformBudget || !/^\d+\.\d{2}$/.test(spent) ||
@@ -116,13 +125,19 @@ export async function inspectPlans(page) {
     if(!reuse)await page.goto(listURL,{timeout:12000});
     const loadedAt=reuse?prior.loadedAt:performance.now();
     await page.waitForFunction(ids=>document.querySelector('input[value=TODAY]')?.checked &&
-        ids.every(id=>document.querySelector('tr[data-row-key="'+id+'"]')),Object.values(plans).map(p=>p[0]),{timeout:12000});
+        ids.every(id=>document.querySelector('tr[data-row-key="'+id+'"]')),[plans.fast[0],plans.standard[0]],{timeout:12000});
     const states=[];
-    for (const [id,name] of Object.values(plans)) {
-        await revealActions(page,id);
-        const row=await page.evaluate(merchantRow,{url:listURL,id,name,job:{day},apply:false,inspect:true});
-        if (!row || day!==shopDay()) throw Error('Merchant control unavailable');
-        states.push(row.status);
+    for (const key of managed) {
+        const [id,name]=plans[key];
+        try {
+            await revealActions(page,id);
+            const row=await page.evaluate(merchantRow,{url:listURL,id,name,job:{day},apply:false,inspect:true});
+            if (!row || day!==shopDay()) throw Error('Merchant control unavailable');
+            states.push(row.status);
+        }catch(error){
+            if(legacy(key))throw error;
+            states.push(null);
+        }
     }
     inspected.set(page,{day,loadedAt,states:[...states],reloaded:!reuse});
     return states;
@@ -203,10 +218,15 @@ async function loadPlan(page,id){
 }
 
 export async function applyPlan(page,job,trace=()=>{},confirmStart,beforePauseClick,getReadPage) {
-    if (!['fast','standard'].includes(job.channel) || !['推广中','已暂停'].includes(job.target) ||
+    if (!allowedJob(job) || !['推广中','已暂停'].includes(job.target) ||
         job.day!==shopDay() || !(Date.now()<job.expiresAt)) return {state:'failed'};
     inspected.delete(page);
     const [id,name]=plans[job.channel];
+    if(job.target==='推广中' && (job.channel.startsWith('massage_')||job.channel==='standard'&&job.grouped)){
+        const peers=['standard','massage_morning','massage_midday','massage_evening'].filter(k=>k!==job.channel);
+        if(peers.some(k=>!plans[k]))return {state:'failed'};
+        job={...job,peers:peers.map(k=>plans[k])};
+    }
     const scope={id,name,url:listURL,job};
     const open=()=>loadPlan(page,id);
     let attempted=false;
@@ -283,11 +303,16 @@ const pendingWrites=new Map();
 export async function createPauseGuard(file=new URL('./m12-pause-guard.json',import.meta.url),
     {fs,delay=storageDelay}={}){
     fs??=await import('node:fs/promises');
-    const keys=Object.keys(plans).map(pauseKey);
+    const keys=managed.map(pauseKey);
     async function load(){
         const value=JSON.parse(await fs.readFile(file,'utf8'));
-        if(value?.version!==1 || !value.locks || Object.keys(value.locks).length!==keys.length ||
-           !keys.every(key=>typeof value.locks[key]==='boolean')) throw Error('guard_state_invalid');
+        const known=Object.keys(plans).map(pauseKey);
+        if(value?.version!==1 || !value.locks ||
+           !Object.keys(value.locks).every(key=>known.includes(key)&&typeof value.locks[key]==='boolean') ||
+           !['fast','standard'].every(k=>typeof value.locks[pauseKey(k)]==='boolean'))throw Error('guard_state_invalid');
+        // Existing latches survive enrollment and withdrawal. A missing NEW latch is
+        // locked until a fresh inspection AND independent paused read release it.
+        for(const key of keys)value.locks[key]??=true;
         return value;
     }
     async function persist(channel,locked,trace){
@@ -420,7 +445,7 @@ export async function executePause(page,job,trace,guard,getReadPage,authorize){
 }
 async function guardedControl(page,job,trace,confirmStart,guard,getReadPage,authorize){
     const channel=job.channel;
-    if(!Object.hasOwn(plans,channel)||!['推广中','已暂停'].includes(job.target)||
+    if(!allowedJob(job)||!Object.hasOwn(plans,channel)||!['推广中','已暂停'].includes(job.target)||
        job.day!==shopDay()||!(Date.now()<job.expiresAt))return {state:'failed'};
     const scheduled=Boolean(job.scheduled);
     if(scheduled){
@@ -557,10 +582,13 @@ export async function pollControl(page,options) {
         const inspection=inspected.get(page);
         if(!inspection || inspection.day!==shopDay() || performance.now()-inspection.loadedAt>=30000)
             throw Error('Fresh inspection required');
+        for(const [i,key] of managed.entries()){
+            if(!legacy(key))device[key]=!inspection.states[i] || await guard.locked(key);
+        }
         // Never unlock on a cached document. Require a new load AND an independent read.
         if(inspection.reloaded && getReadPage){
             inspection.reloaded=false;
-            for(const [i,channel] of Object.keys(plans).entries()){
+            for(const [i,channel] of managed.entries()){
                 if(!device[channel] || inspection.states[i]!=='已暂停')continue;
                 let state;
                 try{

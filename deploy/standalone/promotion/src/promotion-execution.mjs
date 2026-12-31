@@ -1,3 +1,4 @@
+import {channels} from './campaigns.mjs';
 // Only the dedicated control token may submit these fixed diagnostic categories.
 const reasons=new Set(['precheck','expired','guard','storage','prompt','alert','readback','interaction','blocked']);
 export function parseDevice(input){
@@ -53,7 +54,7 @@ export async function recordReceipt(db,day,now,ttl,body){
 export function resolveStops(db,day,payload,now){
     const statements=[];
     for(const flow of payload.flows){
-        if(!['fast','standard'].includes(flow.id)||flow.metrics?.status!=='已暂停'||
+        if(!channels.includes(flow.id)||flow.metrics?.status!=='已暂停'||
             ['数据陈旧','来源未接入','阻塞'].includes(flow.state))continue;
         const checked=Date.parse(day+'T'+flow.last+'+08:00');
         if(!(checked<=now+1000 && now-checked<90000 && payload.capturedAt<=now && now-payload.capturedAt<90000))continue;

@@ -1,3 +1,4 @@
+import {channels} from '../src/campaigns.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
@@ -13,6 +14,6 @@ test('latest command lookup uses a covering index for each channel even across m
     }
     const stmt=latestCommands(app.env.DB,'2026-12-22');
     assert.deepEqual((await stmt.all()).results.map(r=>r.request_id),['c','a']);
-    const plan=app.rows('EXPLAIN QUERY PLAN '+stmt.sql,'2026-12-22','2026-12-22');
-    assert.equal(plan.filter(r=>r.detail.includes('USING COVERING INDEX idx_promotion_channel_latest')).length,2);
+    const plan=app.rows('EXPLAIN QUERY PLAN '+stmt.sql,...channels.flatMap(id=>['2026-12-22',id]));
+    assert.equal(plan.filter(r=>r.detail.includes('USING COVERING INDEX idx_promotion_channel_latest')).length,channels.length);
 });

@@ -415,3 +415,19 @@ test('90 days per upload, unlimited archive, compact board, no fake zero or stal
     assert.equal((await send({ads:[days[0]]})).body.matched,2);
     assert.deepEqual(app.row('SELECT payload FROM daily_operations_source'),copy);
 });
+
+test('a verified order series may complete a matching archived plan once, with no loss on legacy replay',async()=>{
+    const app=appWithSync(), day=addDays(shopDate(),-2);
+    const send=fast=>app.post(archivePath,{partialAds:[{day,fast,standard:null}]},{bearer});
+    const base=adDay(day).fast;
+    const rich={...base,dealOrders:Array(24).fill(2)};
+    assert.equal((await send(base)).body.added,1);
+    assert.equal((await send({...rich,dealOrders:[1]})).status,400);
+    assert.equal((await send({...rich,dealOrders:Array(24).fill(-1)})).status,400);
+    assert.equal((await send({...rich,spent:Array(24).fill(10)})).body.conflicts.length,1);
+    assert.equal((await send(rich)).body.added,1);
+    assert.equal((await send(base)).body.matched,1);
+    assert.equal((await send({...rich,dealOrders:Array(24).fill(0)})).body.conflicts.length,1);
+    const read=await app.get(route+'?day='+shopDate());
+    assert.deepEqual(read.body.hourly.partialAds[0].fast,rich);
+});
